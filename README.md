@@ -51,4 +51,4 @@ WindowSession session = LifecycleAdapters.openWindow(
 - [样例工程](samples)：涵盖 XML 布局、Fragment View、Dialog 与嵌入式宿主接入。
 - [开发状态](docs/DEVELOPMENT_STATUS.md) · [Central 本地构建核验](docs/release/CENTRAL_PREPARATION.md) · [性能记录](docs/performance/RUNTIME_FAST_PATHS.md)
 - [GitHub Releases](https://github.com/Meguvizarchic/MeguvizAndroid/releases) 提供已归档的离线 Maven 制品。
-- 源码遵循 [Apache License 2.0](LICENSE)，第三方依赖见 [许可声明](THIRD_PARTY_NOTICES.md)。
+- 源码遵循 [AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)](LICENSE)（`LicenseRef-AGPLNC-3.0-Strict`），第三方依赖见 [许可声明](THIRD_PARTY_NOTICES.md)。

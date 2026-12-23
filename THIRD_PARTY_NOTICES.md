@@ -1,6 +1,6 @@
 # 来源与许可证
 
-本项目源码按 Apache License 2.0 提供，完整条款见 LICENSE。
+本项目源码按 AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict) (SPDX: LicenseRef-AGPLNC-3.0-Strict, see LICENSE) 提供，完整条款见 LICENSE。
 
 实现以公开 Android、AndroidX API 与可验证行为合同为边界。BetterAndroid 1.1.6 的已发布 sources/POM 曾用于核对迁移行为，其 POM 声明 Apache License 2.0；本仓库未打包该库。
 
