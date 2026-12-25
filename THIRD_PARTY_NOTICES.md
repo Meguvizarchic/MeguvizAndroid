@@ -6,4 +6,4 @@
 
 生产依赖为 AndroidX 与解析后的 Kotlin 标准库；JUnit、Robolectric 等为测试依赖。版本和传递闭包以 Gradle 锁与实际解析结果为准。第三方制品使用各自的许可。本仓库未包含其他项目的未公开二进制或设备数据。
 
-可选双协议（2026-12-25）：本项目亦可选用 Apache 2.0-NC License（SPDX: LicenseRef-Apache-2.0-NC，见 LICENSE-APACHENC）。组合 SPDX：LicenseRef-AGPLNC-3.0-Strict OR LicenseRef-Apache-2.0-NC。第三方上游声明保持不变。
+可选双协议：本项目亦可选用 Apache 2.0-NC License（SPDX: LicenseRef-Apache-2.0-NC，见 LICENSE-APACHENC）。组合 SPDX：LicenseRef-AGPLNC-3.0-Strict OR LicenseRef-Apache-2.0-NC。第三方上游声明保持不变。
