@@ -31,5 +31,5 @@ public final class WorkToken {
     }
 
     public boolean isCurrent() { return scope.isCurrent(this); }
-    public boolean canCommit() { return scope.isActive() && isCurrent(); }
+    public boolean canCommit() { return scope.canCommit(this); }
 }

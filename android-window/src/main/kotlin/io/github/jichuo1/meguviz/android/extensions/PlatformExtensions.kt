@@ -8,9 +8,11 @@
 
 package io.github.jichuo1.meguviz.android.extensions
 
+import android.annotation.TargetApi
 import android.app.Dialog
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -31,8 +33,10 @@ object AndroidVersion {
     const val Q = 29
     const val R = 30
     const val S = 31
+    const val S_V2 = 32
     const val T = 33
     const val U = 34
+    const val V = 35
     const val BAKLAVA = 36
     val code: Int get() = Build.VERSION.SDK_INT
 
@@ -40,6 +44,15 @@ object AndroidVersion {
     fun isAtLeast(target: Int): Boolean = Build.VERSION.SDK_INT >= target
     fun isLessThan(target: Int): Boolean = Build.VERSION.SDK_INT < target
     fun isAtMost(target: Int): Boolean = Build.VERSION.SDK_INT <= target
+
+    fun isAtLeastFull(major: Int, minor: Int): Boolean {
+        require(major >= 0 && minor in 0 until 100_000) { "Invalid SDK version: $major.$minor" }
+        if (Build.VERSION.SDK_INT > major) return true
+        if (Build.VERSION.SDK_INT < major) return false
+        if (minor == 0) return true
+        return Build.VERSION.SDK_INT >= 36 &&
+            Build.VERSION.SDK_INT_FULL.toLong() >= major.toLong() * 100_000L + minor.toLong()
+    }
 }
 
 val PackageInfo.versionCodeCompat: Long
@@ -50,18 +63,25 @@ val Configuration.isUiInNightMode: Boolean
     get() = uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
 
 /** Converts dp, preserving negative layout sentinels and the prior truncation rule. */
+fun Int.toPx(context: Context): Int = toPx(context.resources)
+
+fun Int.toPx(resources: Resources): Int = if (this >= 0) (this * resources.displayMetrics.density).toInt() else this
+
+fun Float.toPx(context: Context): Float = toPx(context.resources)
+
+fun Float.toPx(resources: Resources): Float = if (this >= 0f) this * resources.displayMetrics.density else this
+
 fun <N : Number> N.toPx(context: Context): N = toPx(context.resources)
 
 fun <N : Number> N.toPx(resources: Resources): N = dpToPixels(this, resources.displayMetrics.density)
 
 @Suppress("UNCHECKED_CAST")
 internal fun <N : Number> dpToPixels(value: N, density: Float): N {
-    val scalar = value.toFloat().let { if (it >= 0f) it * density else it }
     return when (value) {
-        is Int -> scalar.toInt()
-        is Long -> scalar.toLong()
-        is Float -> scalar
-        is Double -> scalar.toDouble()
+        is Int -> if (value >= 0) (value * density).toInt() else value
+        is Long -> if (value >= 0L) (value.toDouble() * density.toDouble()).toLong() else value
+        is Float -> if (value >= 0f) value * density else value
+        is Double -> if (value >= 0.0) value * density.toDouble() else value
         else -> error("Supported dimension types: Int, Long, Float, Double.")
     } as N
 }
@@ -95,13 +115,31 @@ fun PackageManager.disableComponent(component: ComponentName, vararg flags: Int)
  * DEFAULT consults manifest information; disabled states are never reported enabled.
  * Missing activity/alias propagates PackageManager.NameNotFoundException.
  */
-@Suppress("DEPRECATION")
 fun PackageManager.isActivityComponentEnabled(component: ComponentName): Boolean {
-    val info = getActivityInfo(component, PackageManager.MATCH_DISABLED_COMPONENTS)
+    val info = if (Build.VERSION.SDK_INT >= 33) {
+        try {
+            PackageManagerApi33.getActivityInfo(this, component)
+        } catch (_: UnsupportedOperationException) {
+            @Suppress("DEPRECATION")
+            getActivityInfo(component, PackageManager.MATCH_DISABLED_COMPONENTS)
+        }
+    } else {
+        @Suppress("DEPRECATION")
+        getActivityInfo(component, PackageManager.MATCH_DISABLED_COMPONENTS)
+    }
     val applicationEnabled = effectiveEnabled(
         getApplicationEnabledSetting(component.packageName), info.applicationInfo.enabled
     )
     return applicationEnabled && effectiveEnabled(getComponentEnabledSetting(component), info.enabled)
+}
+
+@TargetApi(33)
+private object PackageManagerApi33 {
+    fun getActivityInfo(packageManager: PackageManager, component: ComponentName): ActivityInfo =
+        packageManager.getActivityInfo(
+            component,
+            PackageManager.ComponentInfoFlags.of(PackageManager.MATCH_DISABLED_COMPONENTS.toLong())
+        )
 }
 
 internal fun effectiveEnabled(setting: Int, manifestEnabled: Boolean): Boolean = when (setting) {

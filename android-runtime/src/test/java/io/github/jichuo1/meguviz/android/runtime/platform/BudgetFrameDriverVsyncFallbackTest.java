@@ -115,6 +115,22 @@ public class BudgetFrameDriverVsyncFallbackTest {
         assertArrayEquals(new long[] {8_000L, 10_000L, 12_000L}, delivery.values);
     }
 
+    @Test public void consumerExceptionOnNonPositiveDeadlinePropagatesOnceWithoutRedelivery() {
+        VsyncQueue queue = new VsyncQueue();
+        BudgetFrameDriver.VsyncDriver driver = new BudgetFrameDriver.VsyncDriver(OWNER, queue);
+        AtomicInteger calls = new AtomicInteger();
+        FrameDriver.Callback throwing = frameTimeNanos -> {
+            calls.incrementAndGet();
+            throw new IllegalStateException("consumer failed");
+        };
+        assertTrue(driver.request(throwing));
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                () -> queue.extract().onVsync(frameData(9_000L)));
+        assertEquals("consumer failed", thrown.getMessage());
+        assertEquals("consumer callback must run once without catch-and-redeliver", 1, calls.get());
+        driver.remove(throwing);
+    }
+
     private static Delivery deliver(Choreographer.FrameData data) {
         VsyncQueue queue = new VsyncQueue();
         BudgetFrameDriver.VsyncDriver driver = new BudgetFrameDriver.VsyncDriver(OWNER, queue);

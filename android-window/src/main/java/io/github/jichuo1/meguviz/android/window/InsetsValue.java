@@ -8,8 +8,6 @@
 
 package io.github.jichuo1.meguviz.android.window;
 
-import java.util.Objects;
-
 /** Immutable physical edges in pixels. */
 public final class InsetsValue {
     public static final InsetsValue ZERO = new InsetsValue(0, 0, 0, 0);
@@ -18,17 +16,34 @@ public final class InsetsValue {
         this.left = left; this.top = top; this.right = right; this.bottom = bottom;
     }
     public InsetsValue plus(InsetsValue other) {
-        return new InsetsValue(Math.addExact(left, other.left), Math.addExact(top, other.top),
-                Math.addExact(right, other.right), Math.addExact(bottom, other.bottom));
+        if (other.left == 0 && other.top == 0 && other.right == 0 && other.bottom == 0) return this;
+        if (left == 0 && top == 0 && right == 0 && bottom == 0) return other;
+        int l = Math.addExact(left, other.left);
+        int t = Math.addExact(top, other.top);
+        int r = Math.addExact(right, other.right);
+        int b = Math.addExact(bottom, other.bottom);
+        if (l == 0 && t == 0 && r == 0 && b == 0) return ZERO;
+        return new InsetsValue(l, t, r, b);
     }
     public InsetsValue max(InsetsValue other) {
-        return new InsetsValue(Math.max(left, other.left), Math.max(top, other.top),
-                Math.max(right, other.right), Math.max(bottom, other.bottom));
+        int l = Math.max(left, other.left);
+        int t = Math.max(top, other.top);
+        int r = Math.max(right, other.right);
+        int b = Math.max(bottom, other.bottom);
+        if (l == left && t == top && r == right && b == bottom) return this;
+        if (l == other.left && t == other.top && r == other.right && b == other.bottom) return other;
+        if (l == 0 && t == 0 && r == 0 && b == 0) return ZERO;
+        return new InsetsValue(l, t, r, b);
     }
     @Override public boolean equals(Object other) {
         if (!(other instanceof InsetsValue)) return false;
         InsetsValue value = (InsetsValue) other;
         return left == value.left && top == value.top && right == value.right && bottom == value.bottom;
     }
-    @Override public int hashCode() { return Objects.hash(left, top, right, bottom); }
+    @Override public int hashCode() {
+        int h = left;
+        h = 31 * h + top;
+        h = 31 * h + right;
+        return 31 * h + bottom;
+    }
 }

@@ -36,10 +36,15 @@ import io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox
  * admission and release semantics and needs no wrapper object.
  */
 inline fun BoundedMailbox.Offers.submitBatch(crossinline block: BoundedMailbox.Offers.() -> Unit): Int {
+    clear()
     try {
         block()
     } catch (failure: Throwable) {
-        clear()
+        try {
+            clear()
+        } catch (cleanup: Throwable) {
+            if (cleanup !== failure) failure.addSuppressed(cleanup)
+        }
         throw failure
     }
     return submit()

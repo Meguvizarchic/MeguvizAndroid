@@ -15,9 +15,18 @@ import java.util.Objects;
 public final class ManualWindowOwner implements AutoCloseable {
     private final WindowSession session;
     public ManualWindowOwner(WindowSession session) { this.session = Objects.requireNonNull(session); }
-    public void onStart() { session.setStarted(true); }
-    public void onStop() { session.setStarted(false); }
-    public void onVisibilityChanged(boolean visible) { session.setVisible(visible); }
+    public void onStart() {
+        session.dispatcher().checkOwner();
+        if (!session.lifecycle().admissionClosed()) session.setStarted(true);
+    }
+    public void onStop() {
+        session.dispatcher().checkOwner();
+        if (!session.lifecycle().admissionClosed()) session.setStarted(false);
+    }
+    public void onVisibilityChanged(boolean visible) {
+        session.dispatcher().checkOwner();
+        if (!session.lifecycle().admissionClosed()) session.setVisible(visible);
+    }
     public void onDismiss() { close(); }
     @Override public void close() { session.close(); }
 }

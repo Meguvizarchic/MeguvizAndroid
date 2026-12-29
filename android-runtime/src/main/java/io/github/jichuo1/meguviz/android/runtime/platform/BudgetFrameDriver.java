@@ -49,6 +49,8 @@ public final class BudgetFrameDriver implements FrameDriver {
         private final OwnerDispatcher owner;
         private final Queue queue;
         private Pending pending;
+        /** Recycled callback slot after normal delivery; cancelled/failed requests are never pooled. */
+        private Pending spare;
 
         private final class Pending implements Choreographer.VsyncCallback {
             private Callback callback;
@@ -61,7 +63,9 @@ public final class BudgetFrameDriver implements FrameDriver {
                 // 0 is the "unknown frame time" sentinel; it is only observable when even the frame
                 // time read fails, which on current platforms it does not.
                 long frame = 0L;
-                long deadline, presentation;
+                long deadline = 0L;
+                long presentation = 0L;
+                boolean hasBudget = false;
                 try {
                     // The frame time is read here too: a metadata failure must never escape into the
                     // platform callback, where it would leave FrameScheduler.scheduled set and stall
@@ -69,19 +73,28 @@ public final class BudgetFrameDriver implements FrameDriver {
                     frame = data.getFrameTimeNanos();
                     Choreographer.FrameTimeline timeline = data.getPreferredFrameTimeline();
                     deadline = timeline.getDeadlineNanos();
-                    if (!isUsableDeadline(deadline)) { target.onFrame(frame); return; }
-                    // The presentation time is copied through for consumers, but it is not a
-                    // scheduling input: requiring it would throw away a perfectly usable deadline on
-                    // a platform that reports no presentation time.
-                    presentation = timeline.getExpectedPresentationTimeNanos();
+                    if (isUsableDeadline(deadline)) {
+                        // The presentation time is copied through for consumers, but it is not a
+                        // scheduling input: requiring it would throw away a perfectly usable deadline
+                        // on a platform that reports no presentation time.
+                        presentation = timeline.getExpectedPresentationTimeNanos();
+                        hasBudget = true;
+                    }
                 } catch (RuntimeException failure) {
                     // The timeline can be unavailable (for example after a SurfaceFlinger restart) or
                     // no longer valid. Report the frame as unknown rather than letting a metadata
                     // failure drop the frame or stall the scheduler on a derived zero budget.
                     // Errors propagate, matching UiScheduler.apply/checkPending.
-                    target.onFrame(frame); return;
+                    hasBudget = false;
                 }
-                target.onFrame(frame, deadline, presentation);
+                // Always invoke target outside the metadata try/catch so consumer exceptions are
+                // never swallowed or re-delivered.
+                try {
+                    if (hasBudget) target.onFrame(frame, deadline, presentation);
+                    else target.onFrame(frame);
+                } finally {
+                    if (pending != this && spare == null) spare = this;
+                }
             }
         }
 
@@ -103,7 +116,13 @@ public final class BudgetFrameDriver implements FrameDriver {
                 if (pending.callback != callback) throw new IllegalStateException("Driver already owned by another scheduler");
                 return true;
             }
-            Pending request = new Pending(callback);
+            Pending request = spare;
+            if (request != null) {
+                spare = null;
+                request.callback = callback;
+            } else {
+                request = new Pending(callback);
+            }
             pending = request;
             try { queue.post(request); }
             catch (RuntimeException | Error failure) {

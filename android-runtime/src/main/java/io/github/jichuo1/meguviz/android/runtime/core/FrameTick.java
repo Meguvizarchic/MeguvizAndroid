@@ -12,22 +12,39 @@ package io.github.jichuo1.meguviz.android.runtime.core;
 public final class FrameTick {
     private final long sequence;
     private final long frameTimeNanos;
-    private final Long deadlineNanos;
-    private final Long expectedPresentationNanos;
-    FrameTick(long sequence, long frameTimeNanos) { this(sequence, frameTimeNanos, null, null); }
+    private final boolean hasDeadline;
+    private final long deadlineNanos;
+    private final long expectedPresentationNanos;
+
     FrameTick(long sequence, long frameTimeNanos, Long deadlineNanos, Long expectedPresentationNanos) {
-        this.sequence = sequence; this.frameTimeNanos = frameTimeNanos;
-        this.deadlineNanos = deadlineNanos; this.expectedPresentationNanos = expectedPresentationNanos;
+        this.sequence = sequence;
+        this.frameTimeNanos = frameTimeNanos;
+        this.hasDeadline = deadlineNanos != null;
+        this.deadlineNanos = this.hasDeadline ? deadlineNanos : 0L;
+        this.expectedPresentationNanos = expectedPresentationNanos != null ? expectedPresentationNanos : 0L;
     }
+
+    FrameTick(long sequence, long frameTimeNanos, boolean hasDeadline, long deadlineNanos, long expectedPresentationNanos) {
+        this.sequence = sequence;
+        this.frameTimeNanos = frameTimeNanos;
+        this.hasDeadline = hasDeadline;
+        this.deadlineNanos = hasDeadline ? deadlineNanos : 0L;
+        this.expectedPresentationNanos = hasDeadline ? expectedPresentationNanos : 0L;
+    }
+
     public long sequence() { return sequence; }
     public long frameTimeNanos() { return frameTimeNanos; }
-    public Long deadlineNanos() { return deadlineNanos; }
-    public Long expectedPresentationNanos() { return expectedPresentationNanos; }
-    public String budgetSource() { return deadlineNanos == null ? "unknown" : "platform-vsync"; }
+    /** True when the platform supplied a usable deadline for this frame. */
+    public boolean hasDeadline() { return hasDeadline; }
+    /** Unboxed deadline in nanoseconds, or {@code fallback} when no platform deadline was supplied. */
+    public long deadlineNanosOr(long fallback) { return hasDeadline ? deadlineNanos : fallback; }
+    public Long deadlineNanos() { return hasDeadline ? deadlineNanos : null; }
+    public Long expectedPresentationNanos() { return hasDeadline ? expectedPresentationNanos : null; }
+    public String budgetSource() { return hasDeadline ? "platform-vsync" : "unknown"; }
     /** Safe advisory budget with an explicit positive reservation for platform work, or null if unknown. */
     public Long workBudgetNanos(long nowNanos, long reserveNanos) {
         if (reserveNanos <= 0) throw new IllegalArgumentException("Positive platform reservation required");
-        if (deadlineNanos == null) return null;
+        if (!hasDeadline) return null;
         if (deadlineNanos <= nowNanos) return 0L;
         long remaining;
         try { remaining = Math.subtractExact(deadlineNanos, nowNanos); }

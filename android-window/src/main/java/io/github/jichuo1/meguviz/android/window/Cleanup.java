@@ -12,21 +12,47 @@ import java.util.List;
 
 final class Cleanup {
     private Cleanup() { }
+
+    static boolean isFatal(Throwable failure) {
+        return failure instanceof VirtualMachineError
+                || failure instanceof ThreadDeath
+                || failure instanceof LinkageError;
+    }
+
+    static Throwable combine(Throwable first, Throwable next) {
+        if (first == null) return next;
+        if (next == null || first == next) return first;
+        if (isFatal(next) && !isFatal(first)) {
+            if (next.getSuppressed().length < 8) next.addSuppressed(first);
+            return next;
+        }
+        if (first.getSuppressed().length < 8) first.addSuppressed(next);
+        return first;
+    }
+
+    static void rethrowFatal(Throwable failure) {
+        if (failure instanceof VirtualMachineError) throw (VirtualMachineError) failure;
+        if (failure instanceof ThreadDeath) throw (ThreadDeath) failure;
+        if (failure instanceof LinkageError) throw (LinkageError) failure;
+        for (Throwable suppressed : failure.getSuppressed()) {
+            if (suppressed instanceof VirtualMachineError) throw (VirtualMachineError) suppressed;
+            if (suppressed instanceof ThreadDeath) throw (ThreadDeath) suppressed;
+            if (suppressed instanceof LinkageError) throw (LinkageError) suppressed;
+        }
+    }
+
     static void closeAll(List<? extends AutoCloseable> owned) {
+        if (owned.isEmpty()) return;
         Throwable first = null;
         for (AutoCloseable item : owned) {
             try { item.close(); }
-            catch (Throwable failure) {
-                if (first == null) first = failure;
-                else if (first != failure) {
-                    if (failure instanceof VirtualMachineError || failure instanceof ThreadDeath || failure instanceof LinkageError) {
-                        failure.addSuppressed(first); first = failure;
-                    } else first.addSuppressed(failure);
-                }
-            }
+            catch (Throwable failure) { first = combine(first, failure); }
         }
-        if (first instanceof Error) throw (Error) first;
-        if (first instanceof RuntimeException) throw (RuntimeException) first;
-        if (first != null) throw new IllegalStateException("Owned cleanup failed", first);
+        if (first != null) {
+            rethrowFatal(first);
+            if (first instanceof Error) throw (Error) first;
+            if (first instanceof RuntimeException) throw (RuntimeException) first;
+            throw new IllegalStateException("Owned cleanup failed", first);
+        }
     }
 }

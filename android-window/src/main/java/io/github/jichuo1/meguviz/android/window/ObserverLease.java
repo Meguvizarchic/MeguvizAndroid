@@ -16,6 +16,7 @@ final class ObserverLease<T> implements AutoCloseable {
     private Access<T> access;
     private T installed;
     ObserverLease(Access<T> access) { this.access = Objects.requireNonNull(access); }
+    boolean isClosed() { return access == null; }
     void attach(T current) {
         if (access == null) throw new IllegalStateException("Observer lease closed: attach() was refused because the lease was already released. Take a new lease.");
         if (current == installed) return;

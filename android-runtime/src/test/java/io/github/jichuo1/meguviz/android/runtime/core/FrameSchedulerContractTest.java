@@ -127,4 +127,66 @@ public class FrameSchedulerContractTest {
         }
         assertEquals(1, closed.get()); channel.close(); assertEquals(1, closed.get());
     }
+
+    @Test public void fatalErrorInChannelIsNotMaskedByFinallyScheduleFailure() {
+        ControlledRuntime runtime = new ControlledRuntime();
+        FrameScheduler scheduler = runtime.scheduler(2);
+        FrameScheduler.FrameChannel bad = scheduler.openChannel(new Object(), (tick, quota) -> {
+            runtime.rejectFrame = true;
+            throw new OutOfMemoryError("primary fatal");
+        }, 1);
+        FrameScheduler.FrameChannel good = scheduler.openChannel(new Object(), (tick, quota) -> 1, 1);
+        bad.requestFrame(); good.requestFrame();
+        OutOfMemoryError thrown = assertThrows(OutOfMemoryError.class, runtime::frame);
+        assertEquals("primary fatal", thrown.getMessage());
+        assertEquals(1, thrown.getSuppressed().length);
+        assertTrue(thrown.getSuppressed()[0] instanceof IllegalStateException);
+        runtime.rejectFrame = false;
+        scheduler.close();
+
+        // Driver request failure must still reach ErrorSink even when channel.onClose throws during cleanup.
+        ControlledRuntime scheduleRuntime = new ControlledRuntime();
+        FrameDriver throwingRequestDriver = new FrameDriver() {
+            @Override public boolean request(FrameDriver.Callback callback) {
+                throw new IllegalArgumentException("driver boom");
+            }
+            @Override public void remove(FrameDriver.Callback callback) { }
+        };
+        FrameScheduler failingScheduler = new FrameScheduler(scheduleRuntime, throwingRequestDriver, scheduleRuntime.errors::add, 2);
+        FrameScheduler.FrameChannel ch = failingScheduler.openChannel(new Object(), (tick, quota) -> 1, 1);
+        ch.onClose(() -> { throw new IllegalStateException("close boom"); });
+        IllegalStateException wrapped = assertThrows(IllegalStateException.class, ch::requestFrame);
+        assertEquals("Frame driver failed", wrapped.getMessage());
+        assertTrue(wrapped.getCause() instanceof IllegalArgumentException);
+        assertEquals("driver boom", wrapped.getCause().getMessage());
+        assertEquals(2, scheduleRuntime.errors.size());
+        assertEquals("close boom", scheduleRuntime.errors.get(0).getMessage());
+        assertEquals("driver boom", scheduleRuntime.errors.get(1).getMessage());
+
+        // A Fatal Error thrown from channel.onClose during schedule() rollback must preserve the driver failure.
+        ControlledRuntime fatalCleanupRuntime = new ControlledRuntime();
+        FrameScheduler fatalCleanupScheduler = new FrameScheduler(fatalCleanupRuntime, throwingRequestDriver, fatalCleanupRuntime.errors::add, 2);
+        FrameScheduler.FrameChannel fatalCh = fatalCleanupScheduler.openChannel(new Object(), (tick, quota) -> 1, 1);
+        fatalCh.onClose(() -> { throw new OutOfMemoryError("cleanup oom"); });
+        OutOfMemoryError cleanupFatal = assertThrows(OutOfMemoryError.class, fatalCh::requestFrame);
+        assertEquals("cleanup oom", cleanupFatal.getMessage());
+        assertEquals(1, cleanupFatal.getSuppressed().length);
+        assertEquals("driver boom", cleanupFatal.getSuppressed()[0].getMessage());
+
+        // A primary Fatal Error from driver.request() must never be masked by a secondary Fatal Error from close().
+        ControlledRuntime fatalDriverRuntime = new ControlledRuntime();
+        FrameDriver fatalRequestDriver = new FrameDriver() {
+            @Override public boolean request(FrameDriver.Callback callback) {
+                throw new LinkageError("driver fatal");
+            }
+            @Override public void remove(FrameDriver.Callback callback) { }
+        };
+        FrameScheduler fatalDriverScheduler = new FrameScheduler(fatalDriverRuntime, fatalRequestDriver, fatalDriverRuntime.errors::add, 2);
+        FrameScheduler.FrameChannel fatalDriverCh = fatalDriverScheduler.openChannel(new Object(), (tick, quota) -> 1, 1);
+        fatalDriverCh.onClose(() -> { throw new OutOfMemoryError("cleanup oom"); });
+        LinkageError primaryFatal = assertThrows(LinkageError.class, fatalDriverCh::requestFrame);
+        assertEquals("driver fatal", primaryFatal.getMessage());
+        assertEquals(1, primaryFatal.getSuppressed().length);
+        assertEquals("cleanup oom", primaryFatal.getSuppressed()[0].getMessage());
+    }
 }

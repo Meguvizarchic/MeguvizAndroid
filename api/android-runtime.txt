@@ -190,6 +190,8 @@ Compiled from "FrameTick.java"
 public final class io.github.jichuo1.meguviz.android.runtime.core.FrameTick {
   public long sequence();
   public long frameTimeNanos();
+  public boolean hasDeadline();
+  public long deadlineNanosOr(long);
   public java.lang.Long deadlineNanos();
   public java.lang.Long expectedPresentationNanos();
   public java.lang.String budgetSource();
@@ -215,10 +217,15 @@ public final class io.github.jichuo1.meguviz.android.runtime.core.LifecycleScope
   public io.github.jichuo1.meguviz.android.runtime.core.LifecycleScope$CommitResult commit(io.github.jichuo1.meguviz.android.runtime.core.WorkToken, java.lang.Runnable);
   public io.github.jichuo1.meguviz.android.runtime.core.Registration own(io.github.jichuo1.meguviz.android.runtime.core.Registration);
   public void release(io.github.jichuo1.meguviz.android.runtime.core.Registration);
+  public io.github.jichuo1.meguviz.android.runtime.core.Registration observeActive(java.util.function.Consumer<java.lang.Boolean>);
+  public void onClose(java.lang.Runnable);
   public int registrationCount();
   public java.lang.Throwable lastFailure();
   public io.github.jichuo1.meguviz.android.runtime.core.LifecycleScope$CloseRequest requestClose();
   public void close();
+}
+Compiled from "LifecycleScope.java"
+final class io.github.jichuo1.meguviz.android.runtime.core.LifecycleScope$ActiveObserver {
 }
 Compiled from "LifecycleScope.java"
 public final class io.github.jichuo1.meguviz.android.runtime.core.LifecycleScope$CloseRequest {
@@ -272,6 +279,9 @@ public final class io.github.jichuo1.meguviz.android.runtime.core.RetiringRegist
   public void close();
 }
 Compiled from "RetiringRegistry.java"
+final class io.github.jichuo1.meguviz.android.runtime.core.RetiringRegistry$PermitStripe extends java.util.concurrent.atomic.AtomicReference<io.github.jichuo1.meguviz.android.runtime.core.RetiringRegistry$Slot<?>> {
+}
+Compiled from "RetiringRegistry.java"
 public final class io.github.jichuo1.meguviz.android.runtime.core.RetiringRegistry$Retirement<T> {
   public boolean isDrained();
   public boolean tryRelease();
@@ -279,6 +289,9 @@ public final class io.github.jichuo1.meguviz.android.runtime.core.RetiringRegist
 }
 Compiled from "RetiringRegistry.java"
 final class io.github.jichuo1.meguviz.android.runtime.core.RetiringRegistry$Slot<T> {
+}
+Compiled from "RetiringRegistry.java"
+final class io.github.jichuo1.meguviz.android.runtime.core.RetiringRegistry$SlotStripe {
 }
 Compiled from "RetiringRegistry.java"
 final class io.github.jichuo1.meguviz.android.runtime.core.RetiringRegistry$State<T> {
@@ -336,6 +349,7 @@ interface io.github.jichuo1.meguviz.android.runtime.platform.ChoreographerDriver
 Compiled from "MainThreadDispatcher.java"
 public final class io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher implements io.github.jichuo1.meguviz.android.runtime.core.OwnerDispatcher {
   public io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher();
+  public static io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher shared();
   public boolean isOwnerThread();
   public boolean post(java.lang.Runnable);
   public void remove(java.lang.Runnable);
@@ -344,6 +358,10 @@ Compiled from "MemoryBudgetApi37.java"
 final class io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetApi37 extends io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver {
   public io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver$Snapshot snapshot();
   public void close();
+}
+Compiled from "MemoryBudgetApi37.java"
+final class io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetApi37$Relay implements android.app.MemoryBudgetManager$OnOverBudgetListener {
+  public void onOverBudget(long);
 }
 Compiled from "MemoryBudgetObserver.java"
 public abstract class io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver implements java.lang.AutoCloseable {
@@ -403,6 +421,9 @@ public final class io.github.jichuo1.meguviz.android.runtime.resources.ResourceS
   public <T extends io.github.jichuo1.meguviz.android.runtime.resources.ResourceState$DerivedValue> T resolve(java.lang.String, java.lang.String, int, java.lang.String, int, java.lang.Class<T>, java.util.function.Supplier<T>);
   public int cachedCount();
   public void close();
+}
+Compiled from "ResourceState.java"
+final class io.github.jichuo1.meguviz.android.runtime.resources.ResourceState$BoundedLru extends java.util.LinkedHashMap<io.github.jichuo1.meguviz.android.runtime.resources.ResourceState$Key, io.github.jichuo1.meguviz.android.runtime.resources.ResourceState$DerivedValue> {
 }
 Compiled from "ResourceState.java"
 public interface io.github.jichuo1.meguviz.android.runtime.resources.ResourceState$DerivedValue {

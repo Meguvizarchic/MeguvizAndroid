@@ -69,12 +69,23 @@ public final class InsetsSnapshot {
 
     public InsetsValue combined(int typeMask) {
         if (typeMask == 0 || (typeMask & ~SUPPORTED_TYPES) != 0) throw new IllegalArgumentException("Unsupported inset types");
-        InsetsValue combined = InsetsValue.ZERO;
+        int left = 0, top = 0, right = 0, bottom = 0;
+        long[] values = packed;
         for (int index = 0; index < TYPES.length; index++) {
             if ((TYPES[index] & typeMask) == 0) continue;
-            combined = combined.max(edgesAt(index));
+            long lt = values[index * 2];
+            long rb = values[index * 2 + 1];
+            int l = unpackHigh(lt);
+            int t = unpackLow(lt);
+            int r = unpackHigh(rb);
+            int b = unpackLow(rb);
+            if (l > left) left = l;
+            if (t > top) top = t;
+            if (r > right) right = r;
+            if (b > bottom) bottom = b;
         }
-        return combined;
+        if (left == 0 && top == 0 && right == 0 && bottom == 0) return InsetsValue.ZERO;
+        return new InsetsValue(left, top, right, bottom);
     }
 
     private InsetsValue edgesAt(int index) {

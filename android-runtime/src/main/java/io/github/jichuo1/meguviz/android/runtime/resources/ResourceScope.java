@@ -21,13 +21,19 @@ import java.util.Objects;
 public final class ResourceScope implements AutoCloseable {
     private final OwnerDispatcher owner;
     private final ResourceState state;
+    private final Configuration observedConfig;
+    private int observedDisplayId;
     private Context context;
     private Resources.Theme observedTheme;
 
     public ResourceScope(OwnerDispatcher owner, Context context, String namespace, int capacity) {
         this.owner = Objects.requireNonNull(owner); owner.checkOwner();
-        this.context = Objects.requireNonNull(context); observedTheme = context.getTheme();
-        state = new ResourceState(owner, namespace, capture(context), capacity);
+        this.context = Objects.requireNonNull(context);
+        observedTheme = context.getTheme();
+        Configuration currentConfig = context.getResources().getConfiguration();
+        observedConfig = new Configuration(currentConfig);
+        observedDisplayId = captureDisplayId(context);
+        state = new ResourceState(owner, namespace, captureSnapshot(currentConfig, observedDisplayId), capacity);
     }
     public ResourceState state() { owner.checkOwner(); return state; }
     /** Tests actual resource-object identity for adapters bound to this domain. */
@@ -36,14 +42,28 @@ public final class ResourceScope implements AutoCloseable {
     }
     public void refreshConfiguration() {
         owner.checkOwner(); requireContext();
-        state.update(capture(context));
-        if (observedTheme != context.getTheme()) { observedTheme = context.getTheme(); state.invalidateTheme(); }
+        Configuration currentConfig = context.getResources().getConfiguration();
+        int displayId = captureDisplayId(context);
+        boolean configChanged = false;
+        if (displayId != observedDisplayId || !observedConfig.equals(currentConfig)) {
+            observedConfig.setTo(currentConfig);
+            observedDisplayId = displayId;
+            configChanged = state.updateAndReport(captureSnapshot(currentConfig, displayId));
+        }
+        Resources.Theme currentTheme = context.getTheme();
+        if (observedTheme != currentTheme) {
+            observedTheme = currentTheme;
+            if (!configChanged) state.invalidateTheme();
+        }
     }
     public void invalidateTheme() { owner.checkOwner(); requireContext(); state.invalidateTheme(); }
     public void invalidateResources() { owner.checkOwner(); requireContext(); state.invalidateResources(); }
     public void applyStyle(int styleId, boolean force) {
         owner.checkOwner(); requireContext();
-        context.getTheme().applyStyle(styleId, force); state.invalidateTheme();
+        Resources.Theme theme = context.getTheme();
+        theme.applyStyle(styleId, force);
+        observedTheme = theme;
+        state.invalidateTheme();
     }
     public float spToPixels(float sp) {
         owner.checkOwner(); requireContext();
@@ -51,15 +71,21 @@ public final class ResourceScope implements AutoCloseable {
     }
     private void requireContext() { if (context == null) throw new IllegalStateException("Closed resources: this ResourceScope is closed, so unit conversions are refused. Obtain the scope again from the live window or session."); }
     @Override public void close() {
-        owner.checkOwner(); state.close(); context = null; observedTheme = null;
+        owner.checkOwner(); state.close(); observedConfig.setToDefaults(); context = null; observedTheme = null;
     }
     public static ResourceSnapshot capture(Context context) {
-        Configuration c = context.getResources().getConfiguration();
+        Objects.requireNonNull(context);
+        return captureSnapshot(context.getResources().getConfiguration(), captureDisplayId(context));
+    }
+    private static int captureDisplayId(Context context) {
         int displayId = -1;
         if (Build.VERSION.SDK_INT >= 30) {
             try { Display display = context.getDisplay(); if (display != null) displayId = display.getDisplayId(); }
             catch (UnsupportedOperationException ignored) { /* Non-visual contexts have no display. */ }
         }
+        return displayId;
+    }
+    private static ResourceSnapshot captureSnapshot(Configuration c, int displayId) {
         return new ResourceSnapshot(c.densityDpi, c.fontScale, c.getLocales().toLanguageTags(),
                 c.getLayoutDirection(), c.uiMode, c.screenWidthDp, c.screenHeightDp, displayId, c.toString());
     }

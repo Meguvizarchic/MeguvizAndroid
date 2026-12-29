@@ -10,6 +10,9 @@ package io.github.jichuo1.meguviz.android.runtime.core;
 
 /** A short lived token owner. Closing it invalidates every token issued by it. */
 public final class BindingLease implements AutoCloseable {
+    private static final EpochDomain[] EMPTY_DOMAINS = new EpochDomain[0];
+    private static final EpochDomain.Stamp[] EMPTY_STAMPS = new EpochDomain.Stamp[0];
+
     private final LifecycleScope scope;
     private final WorkToken token;
     private boolean closed;
@@ -17,14 +20,24 @@ public final class BindingLease implements AutoCloseable {
 
     BindingLease(LifecycleScope scope, int dependencies, EpochDomain... extra) {
         this.scope = scope;
-        EpochDomain[] domains = extra.clone();
-        EpochDomain.Stamp[] stamps = new EpochDomain.Stamp[domains.length];
-        for (int i = 0; i < domains.length; i++) stamps[i] = domains[i].stamp();
-        token = new WorkToken(scope, this, dependencies, scope.attachStamp(), scope.bindingStamp(), domains, stamps);
+        EpochDomain[] domains;
+        EpochDomain.Stamp[] stamps;
+        if (extra.length == 0) {
+            domains = EMPTY_DOMAINS;
+            stamps = EMPTY_STAMPS;
+        } else {
+            domains = extra.clone();
+            stamps = new EpochDomain.Stamp[domains.length];
+            for (int i = 0; i < domains.length; i++) stamps[i] = domains[i].stamp();
+        }
+        EpochDomain.Stamp attach = (dependencies & LifecycleScope.ATTACH) != 0 ? scope.attachStamp() : null;
+        EpochDomain.Stamp binding = (dependencies & LifecycleScope.BINDING) != 0 ? scope.bindingStamp() : null;
+        token = new WorkToken(scope, this, dependencies, attach, binding, domains, stamps);
     }
 
     public WorkToken token() { return token; }
     public boolean isClosed() { scope.dispatcher().checkOwner(); return closed; }
+    boolean closedUnchecked() { return closed; }
     public void onClose(Runnable listener) {
         scope.dispatcher().checkOwner();
         if (closed) throw new IllegalStateException("Binding lease closed: onClose() was refused because the lease is already closed. Check isClosed() first, or register the listener before the lease can close.");

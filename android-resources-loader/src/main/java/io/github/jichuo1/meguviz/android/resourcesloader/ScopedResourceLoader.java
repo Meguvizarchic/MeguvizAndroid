@@ -42,12 +42,17 @@ public final class ScopedResourceLoader implements AutoCloseable {
         }
     }
 
-    interface Backend {
-        void attach();
+    interface ProviderFactory {
         Object fromApk(ParcelFileDescriptor descriptor) throws IOException;
+        void closeProvider(Object provider);
+    }
+
+    interface Backend extends ProviderFactory {
+        void attach();
+        @Override Object fromApk(ParcelFileDescriptor descriptor) throws IOException;
         void setProviders(List<Object> ordered);
         void detach();
-        void closeProvider(Object provider);
+        @Override void closeProvider(Object provider);
     }
 
     /**
@@ -65,14 +70,14 @@ public final class ScopedResourceLoader implements AutoCloseable {
         /** Closes the provider unless a loader already took ownership of it; repeated calls are harmless. */
         @Override public void close() {
             Object owned = provider.getAndSet(null);
-            if (owned != null) loader.factory.closeProvider(owned);
+            if (owned != null) loader.providerFactory.closeProvider(owned);
         }
     }
 
     private ResourceScope scope;
     private Backend backend;
-    /** The backend that loads and closes providers; unlike {@link #backend} it is never cleared. */
-    private final Backend factory;
+    /** Stateless provider factory; never holds Resources or ResourcesLoader so close() releases them. */
+    private final ProviderFactory providerFactory;
     private final LinkedHashMap<String, Object> providers = new LinkedHashMap<>();
     private final ArrayList<Object> owned = new ArrayList<>();
     private boolean closed, faulted;
@@ -82,28 +87,45 @@ public final class ScopedResourceLoader implements AutoCloseable {
         checkMain(); Objects.requireNonNull(scope); Objects.requireNonNull(resources);
         if (!scope.owns(resources)) throw new IllegalArgumentException("Resources do not belong to scope");
         if (Build.VERSION.SDK_INT < 30) return new OpenResult(Status.UNSUPPORTED, null);
-        return new OpenResult(Status.OPENED, openWithBackend(scope, new Api30(resources)));
+        return new OpenResult(Status.OPENED, openInternal(scope, new Api30(resources), Api30Providers.INSTANCE));
     }
 
     static ScopedResourceLoader openWithBackend(ResourceScope scope, Backend backend) {
-        checkMain(); Objects.requireNonNull(scope).state(); Objects.requireNonNull(backend);
-        ScopedResourceLoader result = new ScopedResourceLoader(scope, backend);
+        return openInternal(scope, backend, backend);
+    }
+
+    private static ScopedResourceLoader openInternal(ResourceScope scope, Backend backend, ProviderFactory factory) {
+        checkMain(); Objects.requireNonNull(scope).state(); Objects.requireNonNull(backend); Objects.requireNonNull(factory);
+        ScopedResourceLoader result = new ScopedResourceLoader(scope, backend, factory);
         result.invalidateRequired();
         try { backend.attach(); }
         catch (RuntimeException failure) {
             try { backend.detach(); }
-            catch (RuntimeException cleanup) {
+            catch (RuntimeException | Error cleanup) {
                 result.faulted = true;
+                if (isFatal(cleanup)) {
+                    if (cleanup != failure && cleanup.getSuppressed().length < 8) cleanup.addSuppressed(failure);
+                    throw (Error) cleanup;
+                }
                 OpenFailure recoverable = new OpenFailure(failure, result);
                 recoverable.addSuppressed(cleanup);
                 throw recoverable;
+            }
+            throw failure;
+        } catch (Error failure) {
+            try { backend.detach(); }
+            catch (Throwable cleanup) {
+                result.faulted = true;
+                if (cleanup != failure && failure.getSuppressed().length < 8) failure.addSuppressed(cleanup);
             }
             throw failure;
         }
         return result;
     }
 
-    private ScopedResourceLoader(ResourceScope scope, Backend backend) { this.scope = scope; this.backend = backend; factory = backend; }
+    private ScopedResourceLoader(ResourceScope scope, Backend backend, ProviderFactory providerFactory) {
+        this.scope = scope; this.backend = backend; this.providerFactory = providerFactory;
+    }
     private static void checkMain() {
         if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("Main thread required: ScopedResourceLoader may only be used on the main thread.");
     }
@@ -138,7 +160,7 @@ public final class ScopedResourceLoader implements AutoCloseable {
      */
     public PreparedApk prepareApk(ParcelFileDescriptor descriptor) throws IOException {
         Objects.requireNonNull(descriptor);
-        return new PreparedApk(this, factory.fromApk(descriptor));
+        return new PreparedApk(this, providerFactory.fromApk(descriptor));
     }
 
     /**
@@ -158,14 +180,22 @@ public final class ScopedResourceLoader implements AutoCloseable {
 
     private void install(String slot, Object replacement) {
         owned.add(replacement);
-        LinkedHashMap<String, Object> next = new LinkedHashMap<>(providers);
-        Object previous = next.put(slot, replacement);
+        Object previous = providers.get(slot);
+        ArrayList<Object> ordered = new ArrayList<>(providers.size() + (previous == null ? 1 : 0));
+        if (previous == null) {
+            ordered.addAll(providers.values());
+            ordered.add(replacement);
+        } else {
+            for (java.util.Map.Entry<String, Object> entry : providers.entrySet()) {
+                ordered.add(entry.getKey().equals(slot) ? replacement : entry.getValue());
+            }
+        }
         try {
             invalidateRequired();
-            backend.setProviders(new ArrayList<>(next.values()));
-            providers.clear(); providers.putAll(next);
+            backend.setProviders(ordered);
+            providers.put(slot, replacement);
             if (previous != null) { backend.closeProvider(previous); owned.remove(previous); }
-        } catch (RuntimeException failure) { faulted = true; throw failure; }
+        } catch (RuntimeException | Error failure) { faulted = true; throw failure; }
     }
 
     /** Removes and closes only a provider created by this session. */
@@ -173,14 +203,17 @@ public final class ScopedResourceLoader implements AutoCloseable {
         requireOpen(); Objects.requireNonNull(slot);
         Object previous = providers.get(slot);
         if (previous == null) return false;
-        LinkedHashMap<String, Object> next = new LinkedHashMap<>(providers);
-        next.remove(slot);
+        ArrayList<Object> ordered = new ArrayList<>(providers.size() - 1);
+        for (java.util.Map.Entry<String, Object> entry : providers.entrySet()) {
+            if (!entry.getKey().equals(slot)) ordered.add(entry.getValue());
+        }
         try {
-            invalidateRequired(); backend.setProviders(new ArrayList<>(next.values()));
-            providers.clear(); providers.putAll(next);
+            invalidateRequired();
+            backend.setProviders(ordered);
+            providers.remove(slot);
             backend.closeProvider(previous); owned.remove(previous);
             return true;
-        } catch (RuntimeException failure) { faulted = true; throw failure; }
+        } catch (RuntimeException | Error failure) { faulted = true; throw failure; }
     }
 
     /** Host notification for changes outside this session; does not enumerate foreign loaders. */
@@ -190,20 +223,53 @@ public final class ScopedResourceLoader implements AutoCloseable {
     @Override public void close() {
         checkMain(); if (closed) return;
         invalidateIfAlive();
-        RuntimeException failure = null;
-        try { backend.detach(); } catch (RuntimeException error) { failure = error; }
+        Throwable failure = null;
+        try { backend.detach(); } catch (Throwable error) { failure = error; }
         boolean cleared = false;
         try { backend.setProviders(Collections.emptyList()); cleared = true; }
-        catch (RuntimeException error) { if (failure == null) failure = error; else failure.addSuppressed(error); }
+        catch (Throwable error) { failure = combine(failure, error); }
         if (cleared) {
             providers.clear();
             for (Object provider : new ArrayList<>(owned)) {
                 try { backend.closeProvider(provider); owned.remove(provider); }
-                catch (RuntimeException error) { if (failure == null) failure = error; else failure.addSuppressed(error); }
+                catch (Throwable error) { failure = combine(failure, error); }
             }
         }
-        if (failure != null) { faulted = true; throw failure; }
+        if (failure != null) {
+            faulted = true;
+            if (failure instanceof Error) throw (Error) failure;
+            if (failure instanceof RuntimeException) throw (RuntimeException) failure;
+            throw new IllegalStateException("Loader cleanup failed", failure);
+        }
         closed = true; scope = null; backend = null;
+    }
+
+    private static boolean isFatal(Throwable failure) {
+        return failure instanceof VirtualMachineError
+                || failure instanceof ThreadDeath
+                || failure instanceof LinkageError;
+    }
+
+    private static Throwable combine(Throwable first, Throwable next) {
+        if (first == null) return next;
+        if (next == null || first == next) return first;
+        if (isFatal(next) && !isFatal(first)) {
+            if (next.getSuppressed().length < 8) next.addSuppressed(first);
+            return next;
+        }
+        if (first.getSuppressed().length < 8) first.addSuppressed(next);
+        return first;
+    }
+
+    @TargetApi(30)
+    private static final class Api30Providers implements ProviderFactory {
+        static final Api30Providers INSTANCE = new Api30Providers();
+        @Override public Object fromApk(ParcelFileDescriptor descriptor) throws IOException {
+            return ResourcesProvider.loadFromApk(descriptor);
+        }
+        @Override public void closeProvider(Object provider) {
+            ((ResourcesProvider) provider).close();
+        }
     }
 
     @TargetApi(30)
@@ -213,14 +279,14 @@ public final class ScopedResourceLoader implements AutoCloseable {
         Api30(Resources resources) { this.resources = resources; }
         @Override public void attach() { resources.addLoaders(loader); }
         @Override public Object fromApk(ParcelFileDescriptor descriptor) throws IOException {
-            return ResourcesProvider.loadFromApk(descriptor);
+            return Api30Providers.INSTANCE.fromApk(descriptor);
         }
         @Override public void setProviders(List<Object> ordered) {
-            List<ResourcesProvider> converted = new ArrayList<>();
-            for (Object provider : ordered) converted.add((ResourcesProvider) provider);
+            List<ResourcesProvider> converted = new ArrayList<>(ordered.size());
+            for (int i = 0, size = ordered.size(); i < size; i++) converted.add((ResourcesProvider) ordered.get(i));
             loader.setProviders(converted);
         }
         @Override public void detach() { resources.removeLoaders(loader); }
-        @Override public void closeProvider(Object provider) { ((ResourcesProvider) provider).close(); }
+        @Override public void closeProvider(Object provider) { Api30Providers.INSTANCE.closeProvider(provider); }
     }
 }

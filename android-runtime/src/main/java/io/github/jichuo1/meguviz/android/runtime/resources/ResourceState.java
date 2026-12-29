@@ -25,7 +25,9 @@ public final class ResourceState implements AutoCloseable {
     private final String namespace;
     private final int capacity;
     private final EpochDomain resources, theme;
-    private final LinkedHashMap<Key, DerivedValue> cache = new LinkedHashMap<>(16, .75f, true);
+    private final BoundedLru cache;
+    /** Owner-thread lookup probe; cleared immediately after lookup so reentrant resolvers stay safe. */
+    private final Key lookupKey = new Key();
     private ResourceSnapshot snapshot;
     private boolean closed;
 
@@ -33,7 +35,9 @@ public final class ResourceState implements AutoCloseable {
         if (capacity < 1) throw new IllegalArgumentException("Capacity must be positive");
         this.owner = Objects.requireNonNull(owner); owner.checkOwner();
         this.namespace = Objects.requireNonNull(namespace); this.snapshot = Objects.requireNonNull(snapshot);
-        this.capacity = capacity; resources = new EpochDomain(owner); theme = new EpochDomain(owner);
+        this.capacity = capacity;
+        this.cache = new BoundedLru(capacity);
+        resources = new EpochDomain(owner); theme = new EpochDomain(owner);
     }
     private void requireOpen() { owner.checkOwner(); if (closed) throw new IllegalStateException("Closed resources: this ResourceState is closed, so the call is refused. A closed state cannot be reopened; create a new ResourceState."); }
     private static void checkMask(int mask) {
@@ -48,7 +52,9 @@ public final class ResourceState implements AutoCloseable {
     }
     public Token token(int mask) {
         requireOpen(); checkMask(mask);
-        return new Token(this, mask, resources.stamp(), theme.stamp());
+        EpochDomain.Stamp resourcesStamp = (mask & RESOURCES) != 0 ? resources.stamp() : null;
+        EpochDomain.Stamp themeStamp = (mask & THEME) != 0 ? theme.stamp() : null;
+        return new Token(this, mask, resourcesStamp, themeStamp);
     }
     public boolean isCurrent(Token token) {
         owner.checkOwner();
@@ -57,12 +63,21 @@ public final class ResourceState implements AutoCloseable {
                 && ((token.mask & THEME) == 0 || theme.matches(token.theme));
     }
     public void update(ResourceSnapshot next) {
+        updateAndReport(next);
+    }
+    boolean updateAndReport(ResourceSnapshot next) {
         requireOpen(); Objects.requireNonNull(next);
-        if (!snapshot.equals(next)) { snapshot = next; invalidateResources(); invalidateTheme(); }
+        if (snapshot.equals(next)) return false;
+        snapshot = next;
+        resources.invalidate();
+        theme.invalidate();
+        cache.clear();
+        return true;
     }
     public void invalidateResources() { requireOpen(); resources.invalidate(); evict(RESOURCES); }
     public void invalidateTheme() { requireOpen(); theme.invalidate(); evict(THEME); }
     private void evict(int mask) {
+        if (cache.isEmpty()) return;
         Iterator<Key> iterator = cache.keySet().iterator();
         while (iterator.hasNext()) if ((iterator.next().mask & mask) != 0) iterator.remove();
     }
@@ -71,21 +86,30 @@ public final class ResourceState implements AutoCloseable {
         requireOpen(); checkMask(mask);
         if (!namespace.equals(requestedNamespace)) throw new IllegalArgumentException("Namespace mismatch: resolve() was called with a namespace other than the one this ResourceState was created for. Use the ResourceState of that namespace.");
         if (version < 1) throw new IllegalArgumentException("Resolver version must be positive");
-        Key key = new Key(resolver, version, descriptor, mask, type);
-        DerivedValue existing = cache.get(key);
+        Objects.requireNonNull(resolver);
+        Objects.requireNonNull(descriptor);
+        Objects.requireNonNull(type);
+        Objects.requireNonNull(resolve);
+        lookupKey.set(resolver, version, descriptor, mask, type);
+        DerivedValue existing = cache.get(lookupKey);
+        lookupKey.clear();
         if (existing != null) return type.cast(existing);
-        Token before = token(mask);
+        EpochDomain.Stamp resourcesBefore = (mask & RESOURCES) != 0 ? resources.stamp() : null;
+        EpochDomain.Stamp themeBefore = (mask & THEME) != 0 ? theme.stamp() : null;
         T value = Objects.requireNonNull(resolve.get());
         // Resolver code can reenter or close the scope; never cache its obsolete result.
-        if (!isCurrent(before)) throw new IllegalStateException("Resources changed during resolution");
-        if (cache.size() == capacity) cache.remove(cache.keySet().iterator().next());
-        cache.put(key, value);
+        if (closed
+                || (resourcesBefore != null && !resources.matches(resourcesBefore))
+                || (themeBefore != null && !theme.matches(themeBefore))) {
+            throw new IllegalStateException("Resources changed during resolution");
+        }
+        cache.put(new Key(resolver, version, descriptor, mask, type), value);
         return value;
     }
     public int cachedCount() { owner.checkOwner(); return cache.size(); }
     @Override public void close() {
         owner.checkOwner(); if (closed) return;
-        closed = true; cache.clear(); resources.close(); theme.close(); snapshot = null;
+        closed = true; cache.clear(); lookupKey.clear(); resources.close(); theme.close(); snapshot = null;
     }
     public static final class Token {
         private final ResourceState domain;
@@ -95,18 +119,45 @@ public final class ResourceState implements AutoCloseable {
             this.domain = domain; this.mask = mask; this.resources = resources; this.theme = theme;
         }
     }
+    private static final class BoundedLru extends LinkedHashMap<Key, DerivedValue> {
+        private final int maxEntries;
+        BoundedLru(int maxEntries) {
+            super(16, .75f, true);
+            this.maxEntries = maxEntries;
+        }
+        @Override protected boolean removeEldestEntry(Map.Entry<Key, DerivedValue> eldest) {
+            return size() > maxEntries;
+        }
+    }
     private static final class Key {
-        final String resolver, descriptor; final int version, mask; final Class<?> type;
+        String resolver, descriptor; int version, mask, hash; Class<?> type;
+        Key() { }
         Key(String resolver, int version, String descriptor, int mask, Class<?> type) {
-            this.resolver = Objects.requireNonNull(resolver); this.version = version;
-            this.descriptor = Objects.requireNonNull(descriptor); this.mask = mask; this.type = Objects.requireNonNull(type);
+            this.resolver = resolver; this.version = version;
+            this.descriptor = descriptor; this.mask = mask; this.type = type;
+            this.hash = computeHash(resolver, version, descriptor, mask, type);
+        }
+        void set(String resolver, int version, String descriptor, int mask, Class<?> type) {
+            this.resolver = resolver; this.version = version;
+            this.descriptor = descriptor; this.mask = mask; this.type = type;
+            this.hash = computeHash(resolver, version, descriptor, mask, type);
+        }
+        void clear() { resolver = null; descriptor = null; type = null; }
+        private static int computeHash(String resolver, int version, String descriptor, int mask, Class<?> type) {
+            int h = resolver.hashCode();
+            h = 31 * h + version;
+            h = 31 * h + descriptor.hashCode();
+            h = 31 * h + mask;
+            h = 31 * h + type.hashCode();
+            return h;
         }
         @Override public boolean equals(Object other) {
+            if (this == other) return true;
             if (!(other instanceof Key)) return false;
             Key k = (Key) other;
-            return version == k.version && mask == k.mask && type == k.type
+            return hash == k.hash && version == k.version && mask == k.mask && type == k.type
                     && resolver.equals(k.resolver) && descriptor.equals(k.descriptor);
         }
-        @Override public int hashCode() { return Objects.hash(resolver, version, descriptor, mask, type); }
+        @Override public int hashCode() { return hash; }
     }
 }

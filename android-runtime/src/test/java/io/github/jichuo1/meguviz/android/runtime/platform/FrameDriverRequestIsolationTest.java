@@ -131,4 +131,32 @@ public class FrameDriverRequestIsolationTest {
         assertTrue(vsyncDriver.request(next)); assertEquals(2, vsyncs.posts);
         vsyncDriver.remove(next);
     }
+
+    @Test public void steadyStateFramesReusePendingCallbacksAcrossDeliveries() {
+        FrameQueue frames = new FrameQueue();
+        ChoreographerDriver frameDriver = new ChoreographerDriver(OWNER, frames);
+        AtomicInteger frameCalls = new AtomicInteger();
+        FrameDriver.Callback callback = time -> frameCalls.incrementAndGet();
+        assertTrue(frameDriver.request(callback));
+        Choreographer.FrameCallback firstFrame = frames.extract();
+        firstFrame.doFrame(10L);
+        assertTrue(frameDriver.request(callback));
+        Choreographer.FrameCallback secondFrame = frames.extract();
+        assertSame("steady-state ChoreographerDriver should reuse Pending callback", firstFrame, secondFrame);
+        secondFrame.doFrame(20L);
+        assertEquals(2, frameCalls.get());
+
+        VsyncQueue vsyncs = new VsyncQueue();
+        BudgetFrameDriver.VsyncDriver vsyncDriver = new BudgetFrameDriver.VsyncDriver(OWNER, vsyncs);
+        AtomicInteger vsyncCalls = new AtomicInteger();
+        FrameDriver.Callback vsyncCallback = time -> vsyncCalls.incrementAndGet();
+        assertTrue(vsyncDriver.request(vsyncCallback));
+        Choreographer.VsyncCallback firstVsync = vsyncs.extract();
+        firstVsync.onVsync(null);
+        assertTrue(vsyncDriver.request(vsyncCallback));
+        Choreographer.VsyncCallback secondVsync = vsyncs.extract();
+        assertSame("steady-state VsyncDriver should reuse Pending callback", firstVsync, secondVsync);
+        secondVsync.onVsync(null);
+        assertEquals(2, vsyncCalls.get());
+    }
 }

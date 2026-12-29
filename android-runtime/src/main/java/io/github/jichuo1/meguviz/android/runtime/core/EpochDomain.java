@@ -15,6 +15,7 @@ public final class EpochDomain implements AutoCloseable {
     private final OwnerDispatcher owner;
     private Object identity = new Object();
     private long epoch;
+    private Stamp currentStamp;
     private boolean closed;
 
     public EpochDomain(OwnerDispatcher owner) { this(owner, 0); }
@@ -27,23 +28,40 @@ public final class EpochDomain implements AutoCloseable {
 
     public Stamp stamp() {
         owner.checkOwner();
+        return stampUnchecked();
+    }
+
+    Stamp stampUnchecked() {
         if (closed) throw new IllegalStateException("Closed domain: this EpochDomain is closed, so stamp() and invalidate() are refused (matches() just returns false). A closed domain cannot be reopened; create a new one.");
-        return new Stamp(identity, epoch);
+        Stamp cached = currentStamp;
+        if (cached == null) {
+            cached = new Stamp(identity, epoch);
+            currentStamp = cached;
+        }
+        return cached;
     }
 
     public boolean matches(Stamp stamp) {
         owner.checkOwner();
-        return !closed && stamp != null && stamp.identity == identity && stamp.epoch == epoch;
+        return matchesUnchecked(stamp);
+    }
+
+    boolean matchesUnchecked(Stamp stamp) {
+        if (closed || stamp == null) return false;
+        Stamp cached = currentStamp;
+        if (stamp == cached) return true;
+        return stamp.identity == identity && stamp.epoch == epoch;
     }
 
     public void invalidate() {
         owner.checkOwner();
         if (closed) throw new IllegalStateException("Closed domain: this EpochDomain is closed, so stamp() and invalidate() are refused (matches() just returns false). A closed domain cannot be reopened; create a new one.");
+        currentStamp = null;
         if (epoch == Long.MAX_VALUE) { identity = new Object(); epoch = 0; }
         else epoch++;
     }
 
-    @Override public void close() { owner.checkOwner(); closed = true; identity = new Object(); }
+    @Override public void close() { owner.checkOwner(); closed = true; identity = null; currentStamp = null; }
 
     public static final class Stamp {
         private final Object identity;
