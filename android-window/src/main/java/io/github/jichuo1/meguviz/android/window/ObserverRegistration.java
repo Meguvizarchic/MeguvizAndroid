@@ -10,15 +10,22 @@ package io.github.jichuo1.meguviz.android.window;
 
 import android.view.View;
 import android.view.ViewTreeObserver;
+import androidx.annotation.NonNull;
 import io.github.jichuo1.meguviz.android.runtime.core.ErrorSink;
 import io.github.jichuo1.meguviz.android.runtime.core.Registration;
 import java.util.Objects;
 
+/** Scoped {@link ViewTreeObserver} registrations that survive attach/detach and observer merges. */
 public final class ObserverRegistration {
     private ObserverRegistration() { }
 
-    public static Registration onPreDraw(ViewScope scope, Runnable callback) {
-        scope.checkOpen(); Objects.requireNonNull(callback);
+    /**
+     * Registers a pre-draw callback bound to {@code scope} on the owner thread. Automatically
+     * tracks attach/detach and {@link ViewTreeObserver} merging, suppresses invocations while
+     * {@code scope} is inactive or closing, and unregisters both listeners on close.
+     */
+    @NonNull public static Registration onPreDraw(@NonNull ViewScope scope, @NonNull Runnable callback) {
+        Objects.requireNonNull(scope, "scope").checkOpen(); Objects.requireNonNull(callback, "callback");
         View view = scope.view();
         PreDrawBinding binding = new PreDrawBinding(scope, callback);
         Registration result = new Registration(scope.dispatcher(), () -> {

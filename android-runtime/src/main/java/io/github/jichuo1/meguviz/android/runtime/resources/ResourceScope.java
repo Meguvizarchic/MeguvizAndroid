@@ -40,6 +40,10 @@ public final class ResourceScope implements AutoCloseable {
     public boolean owns(Resources resources) {
         owner.checkOwner(); requireContext(); return context.getResources() == resources;
     }
+    /**
+     * Re-reads the context's {@link Configuration}, display ID, and {@link Resources.Theme}
+     * identity on the owner thread, invalidating {@link #state()} epochs only when values changed.
+     */
     public void refreshConfiguration() {
         owner.checkOwner(); requireContext();
         Configuration currentConfig = context.getResources().getConfiguration();
@@ -56,20 +60,34 @@ public final class ResourceScope implements AutoCloseable {
             if (!configChanged) state.invalidateTheme();
         }
     }
+    /** Manually invalidates the theme epoch; required if {@code Context.getTheme()} was mutated outside {@link #applyStyle}. */
     public void invalidateTheme() { owner.checkOwner(); requireContext(); state.invalidateTheme(); }
+    /** Manually invalidates the resources epoch (e.g. after external {@code ResourcesLoader} changes). */
     public void invalidateResources() { owner.checkOwner(); requireContext(); state.invalidateResources(); }
+    /**
+     * Applies {@code styleId} to the owned context's {@link Resources.Theme} and automatically
+     * calls {@link ResourceState#invalidateTheme()}. Prefer this over mutating
+     * {@code context.getTheme().applyStyle(...)} directly so cached theme derivations never go stale.
+     */
     public void applyStyle(int styleId, boolean force) {
         owner.checkOwner(); requireContext();
         Resources.Theme theme = context.getTheme();
+        if (theme == null) throw new IllegalStateException("Context has no Theme");
         theme.applyStyle(styleId, force);
         observedTheme = theme;
         state.invalidateTheme();
     }
+    /**
+     * Converts {@code sp} to pixels using this scope's current {@link android.util.DisplayMetrics}
+     * (preserving nonlinear font scaling). Rejects {@code NaN} and infinite values.
+     */
     public float spToPixels(float sp) {
         owner.checkOwner(); requireContext();
+        if (!Float.isFinite(sp)) throw new IllegalArgumentException("Finite sp required: " + sp);
         return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, context.getResources().getDisplayMetrics());
     }
     private void requireContext() { if (context == null) throw new IllegalStateException("Closed resources: this ResourceScope is closed, so unit conversions are refused. Obtain the scope again from the live window or session."); }
+    /** Closes this scope and its {@link ResourceState} idempotently on the owner thread, releasing the {@link Context}. */
     @Override public void close() {
         owner.checkOwner(); state.close(); observedConfig.setToDefaults(); context = null; observedTheme = null;
     }

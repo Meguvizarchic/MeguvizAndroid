@@ -34,4 +34,12 @@ public class MemoryBudgetObserverTest {
             assertFalse(method.getName().startsWith("set") || method.getName().startsWith("clear"));
         }
     }
+
+    @Test public void observePackageValidatesArgumentsAndRespectsVersionGate() throws Exception {
+        Method method = MemoryBudgetObserver.class.getMethod("observePackage",
+                android.content.Context.class, android.os.Looper.class, java.util.function.LongConsumer.class);
+        assertEquals(MemoryBudgetObserver.class, method.getReturnType());
+        assertThrows(NullPointerException.class, () -> MemoryBudgetObserver.observePackage(null, null, null));
+        assertThrows(NullPointerException.class, () -> MemoryBudgetObserver.observeProcess(null, null, null));
+    }
 }

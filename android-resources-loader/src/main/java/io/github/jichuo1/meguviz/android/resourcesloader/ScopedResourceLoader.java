@@ -82,7 +82,15 @@ public final class ScopedResourceLoader implements AutoCloseable {
     private final ArrayList<Object> owned = new ArrayList<>();
     private boolean closed, faulted;
 
-    /** The scope must own this exact Resources; its owner and the caller must be the main thread. */
+    /**
+     * Opens a scoped {@code ResourcesLoader} on API 30+ for {@code resources}, which must be the
+     * exact instance owned by {@code scope} ({@code scope.owns(resources)}). Main thread only.
+     *
+     * <p>On API 27–29, returns {@link Status#UNSUPPORTED} with {@code loader == null} so callers
+     * can gracefully fall back to {@code scope} without dynamic APK overlays. If attaching fails
+     * and rollback also fails, throws {@link OpenFailure} carrying a {@code recovery} loader whose
+     * {@link #close()} may be retried.</p>
+     */
     public static OpenResult open(ResourceScope scope, Resources resources) {
         checkMain(); Objects.requireNonNull(scope); Objects.requireNonNull(resources);
         if (!scope.owns(resources)) throw new IllegalArgumentException("Resources do not belong to scope");
@@ -113,11 +121,13 @@ public final class ScopedResourceLoader implements AutoCloseable {
             }
             throw failure;
         } catch (Error failure) {
+            Throwable combined = failure;
             try { backend.detach(); }
             catch (Throwable cleanup) {
                 result.faulted = true;
-                if (cleanup != failure && failure.getSuppressed().length < 8) failure.addSuppressed(cleanup);
+                combined = combine(failure, cleanup);
             }
+            if (combined instanceof Error) throw (Error) combined;
             throw failure;
         }
         return result;
@@ -218,8 +228,15 @@ public final class ScopedResourceLoader implements AutoCloseable {
 
     /** Host notification for changes outside this session; does not enumerate foreign loaders. */
     public void invalidateExternalChange() { requireOpen(); invalidateRequired(); }
+    /** Returns the number of providers currently owned by this open loader. Main thread only. */
     public int ownedProviderCount() { requireOpen(); return owned.size(); }
 
+    /**
+     * Detaches this loader from {@link Resources}, clears and closes all owned providers, and
+     * releases strong references to {@link ResourceScope} and {@link Resources}. Main thread only
+     * and idempotent once succeeded. If cleanup fails, the loader remains faulted so {@code close()}
+     * can be retried; any uninstalled {@link PreparedApk} can still be closed safely from any thread.
+     */
     @Override public void close() {
         checkMain(); if (closed) return;
         invalidateIfAlive();
@@ -244,6 +261,7 @@ public final class ScopedResourceLoader implements AutoCloseable {
         closed = true; scope = null; backend = null;
     }
 
+    @SuppressWarnings("removal")
     private static boolean isFatal(Throwable failure) {
         return failure instanceof VirtualMachineError
                 || failure instanceof ThreadDeath

@@ -45,23 +45,27 @@ public final class ResourceState implements AutoCloseable {
     }
     public ResourceSnapshot snapshot() { requireOpen(); return snapshot; }
     public String namespace() { return namespace; }
+    /** Returns the {@link EpochDomain} array for {@code mask} ({@link #RESOURCES}, {@link #THEME}, or {@link #ALL}). */
     public EpochDomain[] dependencies(int mask) {
         requireOpen(); checkMask(mask);
         return mask == ALL ? new EpochDomain[]{resources, theme}
                 : new EpochDomain[]{mask == RESOURCES ? resources : theme};
     }
+    /** Captures a validation {@link Token} for the selected resource/theme dependency mask. Owner thread only. */
     public Token token(int mask) {
         requireOpen(); checkMask(mask);
         EpochDomain.Stamp resourcesStamp = (mask & RESOURCES) != 0 ? resources.stamp() : null;
         EpochDomain.Stamp themeStamp = (mask & THEME) != 0 ? theme.stamp() : null;
         return new Token(this, mask, resourcesStamp, themeStamp);
     }
+    /** Returns {@code true} if this state is open and every epoch captured by {@code token} still matches. */
     public boolean isCurrent(Token token) {
         owner.checkOwner();
         return !closed && token != null && token.domain == this
                 && ((token.mask & RESOURCES) == 0 || resources.matches(token.resources))
                 && ((token.mask & THEME) == 0 || theme.matches(token.theme));
     }
+    /** Replaces the snapshot and invalidates both epochs and cache entries when {@code next} differs. */
     public void update(ResourceSnapshot next) {
         updateAndReport(next);
     }
@@ -74,13 +78,20 @@ public final class ResourceState implements AutoCloseable {
         cache.clear();
         return true;
     }
+    /** Advances the resources epoch and evicts cached values dependent on {@link #RESOURCES}. */
     public void invalidateResources() { requireOpen(); resources.invalidate(); evict(RESOURCES); }
+    /** Advances the theme epoch and evicts cached values dependent on {@link #THEME}. */
     public void invalidateTheme() { requireOpen(); theme.invalidate(); evict(THEME); }
     private void evict(int mask) {
         if (cache.isEmpty()) return;
         Iterator<Key> iterator = cache.keySet().iterator();
         while (iterator.hasNext()) if ((iterator.next().mask & mask) != 0) iterator.remove();
     }
+    /**
+     * Looks up or computes a bounded-LRU derived value on the owner thread. Cache hits perform a
+     * zero-allocation probe. If resources or theme epochs change or this state closes while
+     * {@code resolve} runs, throws {@link IllegalStateException} without caching the stale result.
+     */
     public <T extends DerivedValue> T resolve(String requestedNamespace, String resolver, int version,
                                             String descriptor, int mask, Class<T> type, Supplier<T> resolve) {
         requireOpen(); checkMask(mask);
@@ -90,9 +101,10 @@ public final class ResourceState implements AutoCloseable {
         Objects.requireNonNull(descriptor);
         Objects.requireNonNull(type);
         Objects.requireNonNull(resolve);
+        DerivedValue existing;
         lookupKey.set(resolver, version, descriptor, mask, type);
-        DerivedValue existing = cache.get(lookupKey);
-        lookupKey.clear();
+        try { existing = cache.get(lookupKey); }
+        finally { lookupKey.clear(); }
         if (existing != null) return type.cast(existing);
         EpochDomain.Stamp resourcesBefore = (mask & RESOURCES) != 0 ? resources.stamp() : null;
         EpochDomain.Stamp themeBefore = (mask & THEME) != 0 ? theme.stamp() : null;
@@ -107,6 +119,7 @@ public final class ResourceState implements AutoCloseable {
         return value;
     }
     public int cachedCount() { owner.checkOwner(); return cache.size(); }
+    /** Closes this state idempotently on the owner thread, clearing the cache and closing its epoch domains. */
     @Override public void close() {
         owner.checkOwner(); if (closed) return;
         closed = true; cache.clear(); lookupKey.clear(); resources.close(); theme.close(); snapshot = null;

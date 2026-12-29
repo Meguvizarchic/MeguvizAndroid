@@ -262,4 +262,23 @@ public class LifecycleContractTest {
         request.recordPostFailure(new IllegalStateException("late failure"));
         assertNull("late post failure must not overwrite completed close", request.failure());
     }
+
+    @Test public void registrationClosePropagatesNonFatalErrorAndSameOwnerExtraDomainsWork() {
+        ControlledRuntime runtime = new ControlledRuntime();
+        LifecycleScope scope = runtime.activeScope();
+        Registration reg = new Registration(runtime, () -> { throw new AssertionError("non-fatal reg error"); });
+        AssertionError thrown = assertThrows(AssertionError.class, reg::close);
+        assertEquals("non-fatal reg error", thrown.getMessage());
+
+        assertThrows(NullPointerException.class, () -> scope.lease(LifecycleScope.ALL, (EpochDomain[]) null));
+        assertThrows(NullPointerException.class, () -> scope.lease(LifecycleScope.ALL, new EpochDomain[]{null}));
+
+        EpochDomain extra = new EpochDomain(runtime);
+        WorkToken token = scope.lease(LifecycleScope.ALL, extra).token();
+        assertTrue(scope.isCurrent(token));
+        extra.invalidate();
+        assertFalse(scope.isCurrent(token));
+        extra.close();
+        scope.close();
+    }
 }

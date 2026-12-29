@@ -7,18 +7,29 @@
 - **无密钥默认构建**：日常宿主验证、GitHub Release 与本地候选构建均不要求 GPG 签名密钥。
 - **按需启用签名**：仅当显式传入 `-Pmeguviz.centralPrepare=true` 时，Gradle `signing` 插件才会为 publication 签名；未开启时执行 `prepareCentralLocal` 会按预期阻塞。
 - **不可变版本约束**：`1.0.0`、`1.1.0` 与 `1.2.0` 均已发布至 Maven Central，已发布的版本号不可覆盖。准备新的发布候选时，必须同步指定新的不可变非 SNAPSHOT 版本（例如 `-Pmeguviz.releaseVersion=1.2.1`）。
-- **编译与最低 SDK 声明**：自 `1.1.0` 起，`android-runtime` 使用 `compileSdkMinor = 2` 编译 API 37.2 的 `MemoryBudgetApi37` 内部实现，并以运行时完整版本检查隔离；其 AAR 元数据（`aarMetadata.minCompileSdk`）保持为 `37`，消费方无需升级至 `37.2`。
+- **编译、元数据与传递依赖声明**：
+  - `android-runtime` 使用 `compileSdkMinor = 2` 编译 API 37.2 的 `MemoryBudgetApi37` 内部实现，并以运行时完整版本检查隔离；其 AAR 元数据（`aarMetadata.minCompileSdk`）保持为 `37`，消费方无需升级至 `37.2`。
+  - 当前 `main` 使用 Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0` 编译（Java 字节码目标维持 Java 17）；因 AGP 9 内置 Kotlin，四模块本地候选 POM 均声明传递依赖 `org.jetbrains.kotlin:kotlin-stdlib:2.5.0`，`android-window` 携带 Kotlin `2.5.0` 元数据。
+  - POM `url` 与 `scm` 已统一指向 `https://github.com/Meguvizarchic/MeguvizAndroid`，许可证声明完整包含 `AGPLNC-3.0-Strict` 与可选 `Apache 2.0-NC`。
 - **凭据安全**：签名密钥与口令须通过安全的本机 Gradle/GPG 环境提供，禁止写入仓库文件、命令行日志或验证回执。
 
-## 本地只读核验
+## 本地候选构建与只读核验
 
-在确认本机候选仓库路径、不可变版本号及 JDK 路径后，可执行只读校验：
+在确认本机候选仓库路径、不可变版本号及 JDK 25 路径后，可分别在 Linux/macOS 或 Windows 上执行本地准备与只读校验：
 
-```powershell
-python scripts/verify_central_local.py --repo <本地Maven仓库> --version <不可变版本> --javap <JDK的javap路径>
+```bash
+# Linux / macOS（需先提供安全的本地 GPG 签名环境）
+./gradlew prepareCentralLocal -Pmeguviz.centralPrepare=true -Pmeguviz.releaseVersion=<不可变版本> --console=plain --no-daemon
+python3 scripts/verify_central_local.py --repo build/repo --version <不可变版本> --javap "$JAVA_HOME/bin/javap"
 ```
 
-校验脚本会检查四模块的 AAR、sources、POM/Gradle metadata 与签名参考 JAR 的完整性，并用 `javap` 抽查公开声明：
+```powershell
+# Windows PowerShell
+pwsh -File scripts/run-gradle.ps1 prepareCentralLocal -Pmeguviz.centralPrepare=true -Pmeguviz.releaseVersion=<不可变版本>
+python scripts/verify_central_local.py --repo build/repo --version <不可变版本> --javap "$env:JAVA_HOME\bin\javap.exe"
+```
+
+校验脚本会检查四模块的 AAR、sources、POM/Gradle metadata 与 `javadoc` 参考 JAR 的完整性，并用 `javap` 抽查公开声明：
 - 若缺少 `.asc` 文件，返回 `BLOCKED_MISSING_SIGNATURES`；
 - 脚本仅核验 `.asc` 文件是否存在而不读取私钥或校验信任链，文件齐全时返回 `BLOCKED_SIGNATURES_UNVERIFIED`，正式发布前仍须使用发布公钥独立验签；
 - 缺失或损坏的文档、制品与元数据均判定失败。
@@ -26,4 +37,3 @@ python scripts/verify_central_local.py --repo <本地Maven仓库> --version <不
 ## 适用范围与验证说明
 
 - 本地候选构建与只读核验覆盖静态制品格式、元数据及声明边界；消费方依赖闭包、R8 混淆消费、跨库桥接与设备运行表现仍需通过独立的消费者与设备测试验证。
-- 历史 `1.0.0-rc.1` / `1.0.0-rc.2` 的本地构建核验与假密钥负例证据存放于工作区本地验证目录，不随本仓库分发。

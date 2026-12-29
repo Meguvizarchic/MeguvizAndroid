@@ -30,11 +30,14 @@ public final class FrameScheduler implements AutoCloseable {
     private boolean draining;
     private boolean closed;
     private int pendingCount;
+    /** Pending bitmask for channels at indices 0..63; enables O(pending) dispatch when size <= 64. */
+    private long pendingBits;
     private int cursor;
     private long sequence;
     /** Reused per-frame snapshot buffer; grows with the channel count. Package-private for contract tests. */
     BatchEntry[] batchEntries = new BatchEntry[0];
 
+    /** Creates an owner-thread frame scheduler backed by {@code driver} with a positive per-frame {@code globalQuota}. */
     public FrameScheduler(OwnerDispatcher owner, FrameDriver driver, ErrorSink sink, int globalQuota) {
         this.owner = Objects.requireNonNull(owner);
         this.driver = Objects.requireNonNull(driver);
@@ -44,6 +47,11 @@ public final class FrameScheduler implements AutoCloseable {
         owner.checkOwner();
     }
 
+    /**
+     * Opens a frame channel with a positive per-frame {@code quota} on the owner thread.
+     * {@code identity} is compared by reference ({@code ==}) to prevent duplicate channels for the
+     * same logical owner. Up to 64 channels use a bitmask for O(pending) dispatch.
+     */
     public FrameChannel openChannel(Object identity, FrameWork callback, int quota) {
         owner.checkOwner();
         if (closed) throw new IllegalStateException("Scheduler closed: openChannel() was refused because this FrameScheduler is closed. A closed scheduler cannot be reopened; create a new one for the new owner.");
@@ -52,7 +60,8 @@ public final class FrameScheduler implements AutoCloseable {
         for (int i = 0, n = channels.size(); i < n; i++) {
             if (channels.get(i).identity == identity) throw new IllegalStateException("Owner already has a frame driver channel");
         }
-        FrameChannel channel = new FrameChannel(this, owner, identity, callback, quota);
+        int index = channels.size();
+        FrameChannel channel = new FrameChannel(this, owner, identity, callback, quota, index);
         channels.add(channel);
         return channel;
     }
@@ -61,6 +70,33 @@ public final class FrameScheduler implements AutoCloseable {
         if (!channel.pending) {
             channel.pending = true;
             pendingCount++;
+            int idx = channel.index;
+            if (idx >= 0 && idx < 64) pendingBits |= (1L << idx);
+        }
+    }
+
+    private void clearPending(FrameChannel channel) {
+        if (channel.pending) {
+            channel.pending = false;
+            pendingCount--;
+            int idx = channel.index;
+            if (idx >= 0 && idx < 64) pendingBits &= ~(1L << idx);
+        }
+    }
+
+    private void removeChannel(FrameChannel channel) {
+        int idx = channel.index;
+        if (idx < 0 || idx >= channels.size() || channels.get(idx) != channel) return;
+        channel.index = -1;
+        channels.remove(idx);
+        int remaining = channels.size();
+        for (int i = idx; i < remaining; i++) channels.get(i).index = i;
+        if (idx < 64) {
+            long lowMask = idx == 0 ? 0L : (1L << idx) - 1L;
+            long low = pendingBits & lowMask;
+            long high = (pendingBits >>> 1) & ~lowMask;
+            pendingBits = low | high;
+            if (remaining >= 64 && channels.get(63).pending) pendingBits |= (1L << 63);
         }
     }
 
@@ -110,15 +146,46 @@ public final class FrameScheduler implements AutoCloseable {
         }
         int count = 0;
         if (pendingCount > 0) {
-            for (int offset = 0; offset < size && pendingCount > 0; offset++) {
-                FrameChannel channel = channels.get((start + offset) % size);
-                if (channel.pending) {
+            if (size <= 64) {
+                long bits = pendingBits;
+                pendingBits = 0L;
+                long high = bits & (-1L << start);
+                while (high != 0L) {
+                    int idx = Long.numberOfTrailingZeros(high);
+                    high &= high - 1L;
+                    FrameChannel channel = channels.get(idx);
                     channel.pending = false;
                     pendingCount--;
                     BatchEntry entry = batch[count];
                     if (entry == null) { entry = new BatchEntry(); batch[count] = entry; }
                     entry.reset(channel, channel.cancellation);
                     count++;
+                }
+                long low = start == 0 ? 0L : (bits & ((1L << start) - 1L));
+                while (low != 0L) {
+                    int idx = Long.numberOfTrailingZeros(low);
+                    low &= low - 1L;
+                    FrameChannel channel = channels.get(idx);
+                    channel.pending = false;
+                    pendingCount--;
+                    BatchEntry entry = batch[count];
+                    if (entry == null) { entry = new BatchEntry(); batch[count] = entry; }
+                    entry.reset(channel, channel.cancellation);
+                    count++;
+                }
+            } else {
+                for (int offset = 0; offset < size && pendingCount > 0; offset++) {
+                    int idx = (start + offset) % size;
+                    FrameChannel channel = channels.get(idx);
+                    if (channel.pending) {
+                        channel.pending = false;
+                        pendingCount--;
+                        if (idx < 64) pendingBits &= ~(1L << idx);
+                        BatchEntry entry = batch[count];
+                        if (entry == null) { entry = new BatchEntry(); batch[count] = entry; }
+                        entry.reset(channel, channel.cancellation);
+                        count++;
+                    }
                 }
             }
         }
@@ -194,6 +261,7 @@ public final class FrameScheduler implements AutoCloseable {
             channels.clear();
         }
         pendingCount = 0;
+        pendingBits = 0L;
         // Replace the snapshot buffer wholesale; an in-flight onFrame keeps its own local array.
         batchEntries = new BatchEntry[0];
         failures.clearSink();
@@ -209,42 +277,49 @@ public final class FrameScheduler implements AutoCloseable {
         }
     }
 
+    /** Owner-thread frame delivery channel belonging to a {@link FrameScheduler}. */
     public static final class FrameChannel implements AutoCloseable {
         private FrameScheduler scheduler;
         private final OwnerDispatcher owner;
         private Object identity;
         private FrameWork callback;
         private final int quota;
+        private int index;
         private boolean pending;
         private long cancellation;
         private Runnable closeListener;
-        private FrameChannel(FrameScheduler scheduler, OwnerDispatcher owner, Object identity, FrameWork callback, int quota) {
+        private FrameChannel(FrameScheduler scheduler, OwnerDispatcher owner, Object identity, FrameWork callback, int quota, int index) {
             this.scheduler = scheduler; this.owner = owner;
-            this.identity = identity; this.callback = callback; this.quota = quota;
+            this.identity = identity; this.callback = callback; this.quota = quota; this.index = index;
         }
+        /** Returns {@code true} once this channel or its scheduler has closed. Owner thread only. */
         public boolean isClosed() { owner.checkOwner(); return callback == null; }
+        /** Registers a single owner-thread close listener invoked when this channel or its scheduler closes. */
         public void onClose(Runnable listener) {
             owner.checkOwner();
             if (callback == null) throw new IllegalStateException("Frame channel closed: the channel (or its scheduler) is already closed, so listeners and frame requests are refused. Open a new channel with openChannel().");
             if (closeListener != null) throw new IllegalStateException("Close listener already owned");
             closeListener = Objects.requireNonNull(listener);
         }
+        /** Marks this channel dirty and schedules a platform frame if none is pending. Owner thread only. */
         public void requestFrame() {
             owner.checkOwner();
             if (callback == null || scheduler == null || scheduler.closed) throw new IllegalStateException("Frame channel closed: the channel (or its scheduler) is already closed, so listeners and frame requests are refused. Open a new channel with openChannel().");
             scheduler.markPending(this); scheduler.schedule();
         }
+        /** Clears any pending request on this channel and unregisters the driver callback if no channel remains dirty. */
         public void cancelPending() {
             owner.checkOwner();
             cancellation++;
             if (pending) {
-                pending = false;
-                if (scheduler != null) scheduler.pendingCount--;
+                if (scheduler != null) scheduler.clearPending(this);
+                else pending = false;
             }
             if (scheduler != null && scheduler.scheduled && !scheduler.hasPending()) {
                 try { scheduler.driver.remove(scheduler.frameCallback); } finally { scheduler.scheduled = false; }
             }
         }
+        /** Closes this channel idempotently on the owner thread and invokes any registered {@link #onClose} listener. */
         @Override public void close() {
             owner.checkOwner();
             if (callback == null) return;
@@ -253,13 +328,14 @@ public final class FrameScheduler implements AutoCloseable {
             Throwable first = null;
             try { cancelPending(); } catch (Throwable failure) { first = failure; }
             FrameScheduler previous = scheduler; scheduler = null;
-            if (previous != null) previous.channels.remove(this);
+            if (previous != null) previous.removeChannel(this);
             try { if (listener != null) listener.run(); }
             catch (Throwable failure) {
                 first = Failures.combine(first, failure);
             }
             if (first != null) {
                 Failures.rethrowFatal(first);
+                if (first instanceof Error) throw (Error) first;
                 if (first instanceof RuntimeException) throw (RuntimeException) first;
                 throw new IllegalStateException("Frame channel cleanup failed", first);
             }

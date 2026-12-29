@@ -55,6 +55,7 @@ public final class Registration implements AutoCloseable {
         try { callback.run(); } catch (Throwable failure) { first = failure; }
         if (first != null) {
             Failures.rethrowFatal(first);
+            if (first instanceof Error) throw (Error) first;
             if (first instanceof RuntimeException) throw (RuntimeException) first;
             throw new IllegalStateException("Registration cleanup failed", first);
         }

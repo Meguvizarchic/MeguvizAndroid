@@ -9,20 +9,35 @@
 package io.github.jichuo1.meguviz.android.window;
 
 import android.view.Window;
+import androidx.annotation.NonNull;
 import io.github.jichuo1.meguviz.android.runtime.core.Registration;
 import java.lang.ref.WeakReference;
 import java.util.Objects;
 import java.util.WeakHashMap;
 import java.util.function.UnaryOperator;
 
+/**
+ * Scoped lease for wrapping a {@link Window.Callback} without clobbering successor wrappers or
+ * retaining the {@link Window} strongly. Chain nodes hold callbacks via {@link WeakReference}, and
+ * {@link #close()} restores the previous live callback only when the window's current callback is
+ * still the one installed by this lease (unwinding any already-closed intermediate leases).
+ */
 public final class WindowCallbackLease implements AutoCloseable {
     private static final WeakHashMap<Window, Node> CHAINS = new WeakHashMap<>();
     private final Registration registration;
     private WindowCallbackLease(Registration registration) { this.registration = registration; }
 
-    public static WindowCallbackLease install(WindowSession session, UnaryOperator<Window.Callback> wrapper) {
-        session.requirePermission(WindowSession.Permission.OWN_WINDOW);
-        Objects.requireNonNull(wrapper);
+    /**
+     * Wraps the session window's current {@link Window.Callback} and registers automatic teardown
+     * with {@code session}. Requires {@link WindowSession.Permission#OWN_WINDOW} on the owner thread.
+     *
+     * @throws SecurityException if {@code session} lacks {@code OWN_WINDOW} permission.
+     * @throws IllegalStateException if the window has no callback or its callback changed during
+     *     {@code wrapper.apply(previous)}.
+     */
+    @NonNull public static WindowCallbackLease install(@NonNull WindowSession session, @NonNull UnaryOperator<Window.Callback> wrapper) {
+        Objects.requireNonNull(session, "session").requirePermission(WindowSession.Permission.OWN_WINDOW);
+        Objects.requireNonNull(wrapper, "wrapper");
         Window window = session.window();
         Window.Callback previous = window.getCallback();
         if (previous == null) throw new IllegalStateException("Window has no callback");

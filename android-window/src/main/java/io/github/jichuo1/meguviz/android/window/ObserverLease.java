@@ -19,6 +19,7 @@ final class ObserverLease<T> implements AutoCloseable {
     boolean isClosed() { return access == null; }
     void attach(T current) {
         if (access == null) throw new IllegalStateException("Observer lease closed: attach() was refused because the lease was already released. Take a new lease.");
+        if (current == null) { detach(); return; }
         if (current == installed) return;
         T previous = installed; installed = null;
         if (previous != null) {

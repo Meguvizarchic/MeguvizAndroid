@@ -1777,35 +1777,35 @@
       </component>
       <component group="io.github.jichuo1.meguviz" name="meguviz-android-lifecycle" version="1.2.0">
          <artifact name="meguviz-android-lifecycle-1.2.0.aar">
-            <sha256 value="843494a9a0303167b4e8dc7462eff0e10a3b37c23e00b0b43336b2301a61dd8d" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
+            <sha256 value="f6eabe1f8c52d7a16b5ed47a13548694747011b83239568b5dd07dcf1b75dca3" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
          </artifact>
          <artifact name="meguviz-android-lifecycle-1.2.0.module">
-            <sha256 value="eb09c9a268d4d6327e455e47f9cbc4826180e0203dff2823c976fb1565425018" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
+            <sha256 value="9b921b0f940ec8427b7b9a809f090e90a4dd7dc5bdee8d28d17a720e6139c0ba" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
          </artifact>
          <artifact name="meguviz-android-lifecycle-1.2.0.pom">
-            <sha256 value="d986b382336ba713068c909c382904fe8e7d8e020106654096c824e180275861" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
+            <sha256 value="7f2380c522e47b203d1657e46b8d91534abcb05b418b7eec3145bcf6a83a4040" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
          </artifact>
       </component>
       <component group="io.github.jichuo1.meguviz" name="meguviz-android-runtime" version="1.2.0">
          <artifact name="meguviz-android-runtime-1.2.0.aar">
-            <sha256 value="b2b6aa37012c85a59bbe74ede52f6c74c2549e814e095b23f9d0771f9eebaeec" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
+            <sha256 value="089169cc7014a063d9ed367176fb9d6cfa6f23e737aa1f227cdcb7ca9ae12cf5" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
          </artifact>
          <artifact name="meguviz-android-runtime-1.2.0.module">
-            <sha256 value="ede29b3317d597fe763a89b4f2ca35fb9bf258522144996abf6235d1bdc81955" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
+            <sha256 value="952784ddbf8155aad11f9e6ed69a88f458f80f0137a753b15ddfe9320f1f0ba6" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
          </artifact>
          <artifact name="meguviz-android-runtime-1.2.0.pom">
-            <sha256 value="e6a92bd2e9b0c342f3539630ff2427bbc988fa0c8b5598e1fea923495da7d997" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
+            <sha256 value="3e3eccccd332c3ef5445acd3a079bb1f4c57da5b97877075c19e2132c0a75fb7" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
          </artifact>
       </component>
       <component group="io.github.jichuo1.meguviz" name="meguviz-android-window" version="1.2.0">
          <artifact name="meguviz-android-window-1.2.0.aar">
-            <sha256 value="d0ec3d1ab6695aae3a402cf277adff33d5351a81588f1a1f60aa656c8ba29f0f" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
+            <sha256 value="f774c02887098ce77f8ea4afb2f1c085aaa795046c90546c83a5842507d6621e" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
          </artifact>
          <artifact name="meguviz-android-window-1.2.0.module">
-            <sha256 value="98e69c81d8a74b95a3a95d718c77e25a82d385423fca02bf062c8d29533c7306" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
+            <sha256 value="ee613d768934a04f6daab7f8b9dcad545e358d46d683b6b938bda495c5370445" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
          </artifact>
          <artifact name="meguviz-android-window-1.2.0.pom">
-            <sha256 value="d73a98cae504e0a3e344e6f92fbcf530a87a44817a5506a0167841128c63af7b" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
+            <sha256 value="966409865c9243f99d3fd2fb2f6e0550c73d97cb241abee60038e932c1b9b638" origin="Meguviz family 1.2.0 staging; re-verify against Maven Central after publication"/>
          </artifact>
       </component>
       <component group="jakarta.activation" name="jakarta.activation-api" version="1.2.1">

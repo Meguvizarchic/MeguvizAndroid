@@ -12,6 +12,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 
+/**
+ * Solid text color shortcut. Setting skips [TextView.setTextColor] when the existing
+ * `textColors` is non-stateful and already matches `value`.
+ */
 var TextView.textColor: Int
     get() = currentTextColor
     set(value) {
@@ -20,31 +24,41 @@ var TextView.textColor: Int
         setTextColor(value)
     }
 
+/** Returns `text.toString()`, or `""` when `text` is `null`. */
 fun TextView.textToString(): String = text?.toString() ?: ""
 
+/** Returns the child at [index] cast to [V], throwing [IllegalStateException] if absent or of another type. */
 @JvmName("typedChild")
 inline fun <reified V : View> ViewGroup.child(index: Int): V =
     getChildAt(index) as? V ?: error("Child at $index is absent or has the wrong type.")
 
+/** Returns the child at [index], throwing [IllegalStateException] if absent. */
 fun ViewGroup.child(index: Int): View = child<View>(index)
 
+/** Returns the child at [index] cast to [V], or `null` if absent or of another type. */
 @JvmName("typedChildOrNull")
 inline fun <reified V : View> ViewGroup.childOrNull(index: Int): V? = getChildAt(index) as? V
 
+/** Returns the child at [index], or `null` if absent. */
 fun ViewGroup.childOrNull(index: Int): View? = childOrNull<View>(index)
 
+/** Returns the first child cast to [V], or `null` if absent or of another type. */
 inline fun <reified V : View> ViewGroup.firstChildOrNull(): V? = childOrNull<V>(0)
 
+/** Returns the first child, or `null` when this [ViewGroup] has no children. */
 val ViewGroup.firstChildOrNull: View? get() = getChildAt(0)
 
+/** Returns `parent` cast to [V], or `null` if detached or of another type. */
 @JvmName("typedParentOrNull")
 inline fun <reified V : ViewGroup> View.parentOrNull(): V? = parent as? V
 
+/** Returns `parent` as a [ViewGroup], or `null` if detached or non-[ViewGroup]. */
 fun View.parentOrNull(): ViewGroup? = parent as? ViewGroup
 
+/** Removes this view from its parent [ViewGroup] if attached to one; otherwise no-op. */
 fun View.removeSelf() { (parent as? ViewGroup)?.removeView(this) }
 
-/** Negative axes retain their existing absolute edges. Values are pixels. */
+/** Updates symmetric horizontal/vertical padding in pixels; negative axes retain existing absolute edges. */
 fun View.updatePadding(horizontal: Int = -1, vertical: Int = -1) {
     if (horizontal < 0 && vertical < 0) return
     setPadding(
@@ -55,7 +69,11 @@ fun View.updatePadding(horizontal: Int = -1, vertical: Int = -1) {
     )
 }
 
-/** Mutates parameters only; their owner decides when to request layout. */
+/**
+ * Updates symmetric horizontal/vertical margins in pixels on these params only; the owner decides
+ * when to request layout. Updating `horizontal >= 0` clears AOSP relative margins
+ * (`marginStart`/`marginEnd`) so RTL layout resolution does not overwrite absolute edges.
+ */
 fun ViewGroup.MarginLayoutParams.updateMargins(horizontal: Int = -1, vertical: Int = -1) {
     if (horizontal < 0 && vertical < 0) return
     val nextLeft = if (horizontal >= 0) horizontal else leftMargin
@@ -74,6 +92,12 @@ fun ViewGroup.MarginLayoutParams.updateMargins(horizontal: Int = -1, vertical: I
     }
 }
 
+/**
+ * Updates symmetric horizontal/vertical margins in pixels on this view's
+ * [ViewGroup.MarginLayoutParams]. Clears AOSP relative margins when updating `horizontal >= 0`,
+ * skips reassigning `layoutParams` when values are unchanged (avoiding redundant `requestLayout()`),
+ * and is a no-op if `layoutParams` is missing or not a [ViewGroup.MarginLayoutParams].
+ */
 fun View.updateMargins(horizontal: Int = -1, vertical: Int = -1) {
     if (horizontal < 0 && vertical < 0) return
     val params = layoutParams as? ViewGroup.MarginLayoutParams ?: return
@@ -97,7 +121,11 @@ fun View.updateMargins(horizontal: Int = -1, vertical: Int = -1) {
     layoutParams = params
 }
 
-/** Wrong or missing LayoutParams are a no-op, matching the migrated entry. */
+/**
+ * Sets all four absolute margins in pixels. Clears AOSP relative margins if present, skips
+ * reassigning `layoutParams` when unchanged (avoiding redundant `requestLayout()`), and is a no-op
+ * when `layoutParams` is missing or not a [ViewGroup.MarginLayoutParams].
+ */
 fun View.setMargins(left: Int, top: Int, right: Int, bottom: Int) {
     val params = layoutParams as? ViewGroup.MarginLayoutParams ?: return
     val clearRelative = params.isMarginRelative
@@ -111,4 +139,5 @@ fun View.setMargins(left: Int, top: Int, right: Int, bottom: Int) {
     layoutParams = params
 }
 
+/** Sets uniform margins in pixels on all four sides; see [setMargins]. */
 fun View.setMargins(size: Int) = setMargins(size, size, size, size)

@@ -13,6 +13,7 @@ import java.util.List;
 final class Cleanup {
     private Cleanup() { }
 
+    @SuppressWarnings("removal")
     static boolean isFatal(Throwable failure) {
         return failure instanceof VirtualMachineError
                 || failure instanceof ThreadDeath
@@ -30,6 +31,7 @@ final class Cleanup {
         return first;
     }
 
+    @SuppressWarnings("removal")
     static void rethrowFatal(Throwable failure) {
         if (failure instanceof VirtualMachineError) throw (VirtualMachineError) failure;
         if (failure instanceof ThreadDeath) throw (ThreadDeath) failure;

@@ -8,11 +8,13 @@
 
 package io.github.jichuo1.meguviz.android.window;
 
+import androidx.annotation.NonNull;
 import androidx.core.graphics.Insets;
 import androidx.core.view.WindowInsetsCompat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 /** A copied snapshot; no View, Context or mutable platform object crosses the owner boundary. */
 public final class InsetsSnapshot {
@@ -24,7 +26,7 @@ public final class InsetsSnapshot {
             WindowInsetsCompat.Type.mandatorySystemGestures(), WindowInsetsCompat.Type.tappableElement(),
             WindowInsetsCompat.Type.displayCutout(), WindowInsetsCompat.Type.systemOverlays()};
     public final int runtimeApi, hostTargetSdk;
-    public final String source = "androidx-dispatch";
+    @NonNull public final String source = "androidx-dispatch";
 
     /**
      * Edge values packed per type: two longs per type (left|top, right|bottom), so building a
@@ -41,7 +43,9 @@ public final class InsetsSnapshot {
         this.packed = packed; this.visibleMask = visibleMask;
     }
 
-    public static InsetsSnapshot copy(WindowInsetsCompat insets, int runtimeApi, int hostTargetSdk) {
+    /** Copies all nine supported inset types and visibility bits from {@code insets} into a packed snapshot. */
+    @NonNull public static InsetsSnapshot copy(@NonNull WindowInsetsCompat insets, int runtimeApi, int hostTargetSdk) {
+        Objects.requireNonNull(insets, "insets");
         long[] packed = new long[TYPES.length * 2];
         int visibleMask = 0;
         for (int index = 0; index < TYPES.length; index++) {
@@ -55,7 +59,7 @@ public final class InsetsSnapshot {
     }
 
     /** The nine type entries in a fixed order; materialized once and cached. */
-    public List<TypeInsets> types() {
+    @NonNull public List<TypeInsets> types() {
         List<TypeInsets> result = materialized;
         if (result != null) return result;
         List<TypeInsets> values = new ArrayList<>(TYPES.length);
@@ -67,7 +71,15 @@ public final class InsetsSnapshot {
         return result;
     }
 
-    public InsetsValue combined(int typeMask) {
+    /**
+     * Preferred hot-path query returning the edge-wise maximum across all inset types in
+     * {@code typeMask}. Unpacks packed edges directly without materializing {@link #types()} or
+     * intermediate {@link InsetsValue} objects, and returns {@link InsetsValue#ZERO} without
+     * allocation when all matching edges are zero.
+     *
+     * @throws IllegalArgumentException if {@code typeMask} is zero or contains bits outside {@link #SUPPORTED_TYPES}.
+     */
+    @NonNull public InsetsValue combined(int typeMask) {
         if (typeMask == 0 || (typeMask & ~SUPPORTED_TYPES) != 0) throw new IllegalArgumentException("Unsupported inset types");
         int left = 0, top = 0, right = 0, bottom = 0;
         long[] values = packed;
@@ -107,9 +119,9 @@ public final class InsetsSnapshot {
 
     public static final class TypeInsets {
         public final int type;
-        public final InsetsValue edges;
+        @NonNull public final InsetsValue edges;
         public final boolean visible;
-        private TypeInsets(int type, InsetsValue edges, boolean visible) {
+        private TypeInsets(int type, @NonNull InsetsValue edges, boolean visible) {
             this.type = type; this.edges = edges; this.visible = visible;
         }
     }

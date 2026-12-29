@@ -312,4 +312,23 @@ public class ScopedResourceLoaderTest {
             scope.close();
         }
     }
+
+    @Test public void fatalDetachErrorOverridesNonFatalAttachError() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            ResourceScope scope = scope(activity.get());
+            ScopedResourceLoader.Backend backend = new ScopedResourceLoader.Backend() {
+                @Override public void attach() { throw new AssertionError("attach assertion"); }
+                @Override public Object fromApk(ParcelFileDescriptor d) { return null; }
+                @Override public void setProviders(List<Object> ordered) { }
+                @Override public void detach() { throw new OutOfMemoryError("detach fatal"); }
+                @Override public void closeProvider(Object provider) { }
+            };
+            OutOfMemoryError fatal = assertThrows(OutOfMemoryError.class,
+                    () -> ScopedResourceLoader.openWithBackend(scope, backend));
+            assertEquals("detach fatal", fatal.getMessage());
+            assertEquals(1, fatal.getSuppressed().length);
+            assertEquals("attach assertion", fatal.getSuppressed()[0].getMessage());
+            scope.close();
+        }
+    }
 }

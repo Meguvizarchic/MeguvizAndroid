@@ -111,4 +111,31 @@ public class LifecycleAdaptersTest {
             controller.pause().stop().destroy();
         }
     }
+
+    @Test public void onDestroyClosesSynchronouslyEvenAfterBackgroundRequestClose() throws InterruptedException {
+        ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup().visible();
+        Activity activity = controller.get();
+        WindowSession session = WindowSession.open(activity.getWindow(), activity, "destroy-race", WindowSession.Permission.OWN_WINDOW);
+        try {
+            Owner owner = new Owner();
+            owner.lifecycle.setCurrentState(Lifecycle.State.STARTED);
+            LifecycleAdapters.bindWindow(owner, session);
+
+            // Background requestClose() flips admissionClosed() while the main-thread close task is still queued.
+            Thread closer = new Thread(session::requestClose);
+            closer.start();
+            closer.join();
+            assertTrue(session.lifecycle().admissionClosed());
+            assertFalse("main-thread close callback has not run yet", session.lifecycle().isClosed());
+
+            // ON_DESTROY arriving synchronously must still close the session immediately.
+            owner.lifecycle.setCurrentState(Lifecycle.State.DESTROYED);
+            assertTrue("ON_DESTROY must close synchronously even after background requestClose()",
+                    session.lifecycle().isClosed());
+            assertEquals(0, owner.lifecycle.getObserverCount());
+        } finally {
+            session.close();
+            controller.pause().stop().destroy();
+        }
+    }
 }

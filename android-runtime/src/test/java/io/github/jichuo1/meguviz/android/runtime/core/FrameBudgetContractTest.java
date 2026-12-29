@@ -105,4 +105,25 @@ public class FrameBudgetContractTest {
         assertEquals(Long.valueOf(200L), known.deadlineNanos());
         assertEquals(Long.valueOf(250L), known.expectedPresentationNanos());
     }
+
+    @Test public void unboxedWorkBudgetAndPresentationAccessorsHandleNullAndOverflow() {
+        FrameTick unknown = new FrameTick(1L, 100L, false, 0L, 0L);
+        assertEquals(-9L, unknown.expectedPresentationNanosOr(-9L));
+        assertEquals(-7L, unknown.workBudgetNanosOr(100L, 10L, -7L));
+        assertThrows(IllegalArgumentException.class, () -> unknown.workBudgetNanosOr(100L, 0L, -1L));
+
+        FrameTick deadlineOnly = new FrameTick(2L, 100L, 500L, null);
+        assertTrue(deadlineOnly.hasDeadline());
+        assertEquals(500L, deadlineOnly.deadlineNanosOr(-1L));
+        assertNull(deadlineOnly.expectedPresentationNanos());
+        assertEquals(-5L, deadlineOnly.expectedPresentationNanosOr(-5L));
+        assertEquals(350L, deadlineOnly.workBudgetNanosOr(100L, 50L, -1L));
+        assertEquals(0L, deadlineOnly.workBudgetNanosOr(480L, 50L, -1L));
+        assertEquals(0L, deadlineOnly.workBudgetNanosOr(600L, 50L, -1L));
+
+        FrameTick overflow = new FrameTick(3L, 0L, true, Long.MAX_VALUE, Long.MAX_VALUE);
+        assertEquals(Long.MAX_VALUE, overflow.expectedPresentationNanosOr(-1L));
+        assertEquals(Long.MAX_VALUE - 5L, overflow.workBudgetNanosOr(Long.MIN_VALUE, 5L, -1L));
+        assertEquals(Long.valueOf(Long.MAX_VALUE - 5L), overflow.workBudgetNanos(Long.MIN_VALUE, 5L));
+    }
 }

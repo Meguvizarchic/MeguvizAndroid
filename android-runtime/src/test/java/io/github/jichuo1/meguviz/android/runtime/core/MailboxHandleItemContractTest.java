@@ -50,11 +50,12 @@ public class MailboxHandleItemContractTest {
         runtime.frame();
         assertEquals(Outcome.COMPLETED, handle.outcome());
         assertEquals(1, releases.get());
-        assertNull("slot must be detached", field(handle, "slot"));
+        assertNull("slotOrPrev must be detached", field(handle, "slotOrPrev"));
+        assertNull("nextLink must be detached", field(handle, "nextLink"));
         assertNull("token must be detached", field(handle, "token"));
         assertNull("action must be detached", field(handle, "action"));
         assertNull("release must be consumed", field(handle, "release"));
-        assertNull("mailbox must be detached", field(handle, "mailbox"));
+        assertNull("mailboxOrFailure must be detached", field(handle, "mailboxOrFailure"));
         assertEquals(Cancellation.ALREADY_TERMINAL, handle.cancel());
         assertEquals("a terminal handle must not run the release again", 1, releases.get());
         box.close();
@@ -67,8 +68,8 @@ public class MailboxHandleItemContractTest {
         WorkHandle second = box.offerState(slot, token, () -> { }, releases::incrementAndGet).handle();
         assertEquals(Outcome.SUPERSEDED, first.outcome());
         assertEquals(1, releases.get());
-        assertNull("superseded slot must be detached", field(first, "slot"));
-        assertNull("superseded mailbox must be detached", field(first, "mailbox"));
+        assertNull("superseded slotOrPrev must be detached", field(first, "slotOrPrev"));
+        assertNull("superseded mailboxOrFailure must be detached", field(first, "mailboxOrFailure"));
         assertEquals(Cancellation.ALREADY_TERMINAL, first.cancel());
         assertEquals(1, releases.get());
 
@@ -85,11 +86,64 @@ public class MailboxHandleItemContractTest {
         assertEquals(Cancellation.CANCELLED, handle.cancel());
         assertEquals(Outcome.CANCELLED, handle.outcome());
         assertEquals(1, releases.get());
-        assertNull("cancelled slot must be detached", field(handle, "slot"));
+        assertNull("cancelled slotOrPrev must be detached", field(handle, "slotOrPrev"));
         assertNull("cancelled release must be consumed", field(handle, "release"));
         assertEquals(Cancellation.ALREADY_TERMINAL, handle.cancel());
         assertEquals(1, releases.get());
         box.close();
+    }
+
+    @Test public void handlelessFastPathsPoolSafelyAcrossPauseSupersedeAndClose() throws Exception {
+        BoundedMailbox box = mailbox(4, 8, 8);
+        BoundedMailbox.Slot slot = box.newSlot();
+        AtomicInteger runs = new AtomicInteger();
+
+        // Foreign / null slot answers UNSUPPORTED before examining callback/token.
+        assertEquals(Admission.UNSUPPORTED, box.tryOfferState(null, token, () -> fail("unsupported")));
+        assertEquals(Admission.ACCEPTED, box.tryOfferState(slot, token, runs::incrementAndGet));
+        Object firstNode = reflect(slot, "latest");
+        assertEquals(Admission.REPLACED, box.tryOfferState(slot, token, runs::incrementAndGet));
+        assertSame("superseded no-cleanup state handle must recycle and be reused in place", firstNode, reflect(slot, "latest"));
+        assertEquals(Admission.ACCEPTED, box.tryOfferCommand(token, runs::incrementAndGet));
+        runtime.frame();
+        assertEquals(2, runs.get());
+        assertTrue("completed unexposed handles must recycle after drain", ((Integer) field(box, "freeCount")).intValue() >= 2);
+
+        // Offers.submitWithoutHandles() populates admissions without exposing handles and recycles nodes.
+        BoundedMailbox.Offers offers = box.offers();
+        offers.state(slot, token, runs::incrementAndGet).command(token, runs::incrementAndGet);
+        assertEquals(2, offers.submitWithoutHandles());
+        assertEquals(Admission.ACCEPTED, offers.admission(0));
+        assertEquals(Admission.ACCEPTED, offers.admission(1));
+        assertNull(offers.handle(0));
+        assertNull(offers.handle(1));
+        runtime.frame();
+        assertEquals(4, runs.get());
+
+        // Mid-drain setPaused(true) re-queues an extracted unexposed state item without prematurely recycling it.
+        AtomicInteger pausedStateRuns = new AtomicInteger();
+        assertEquals(Admission.ACCEPTED, box.tryOfferCommand(token, () -> box.setPaused(true)));
+        assertEquals(Admission.ACCEPTED, box.tryOfferState(slot, token, pausedStateRuns::incrementAndGet));
+        runtime.frame();
+        assertEquals("paused state must not run yet", 0, pausedStateRuns.get());
+        assertEquals("paused state must remain queued", 1, box.pendingStateCount());
+        box.setPaused(false);
+        runtime.frame();
+        assertEquals("re-queued state must execute once after resume", 1, pausedStateRuns.get());
+
+        // Custom-release unexposed offers still run their release callback and are never pooled.
+        int freeBeforeCustom = ((Integer) field(box, "freeCount")).intValue();
+        AtomicInteger customReleases = new AtomicInteger();
+        assertEquals(Admission.ACCEPTED, box.tryOfferCommand(token, runs::incrementAndGet, customReleases::incrementAndGet));
+        runtime.frame();
+        assertEquals(1, customReleases.get());
+        assertEquals(freeBeforeCustom, ((Integer) field(box, "freeCount")).intValue());
+
+        // Close clears the free pool so no pooled handles remain retained.
+        box.close();
+        assertEquals(0, ((Integer) field(box, "freeCount")).intValue());
+        assertNull(field(box, "freeHead"));
+        assertEquals(Admission.REJECTED_CLOSED, box.tryOfferCommand(token, () -> {}));
     }
 
     @SuppressWarnings("unchecked")

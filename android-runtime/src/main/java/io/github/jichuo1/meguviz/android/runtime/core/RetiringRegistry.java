@@ -15,7 +15,16 @@ import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 
-/** Optional bounded publication and cooperative retirement for registry snapshots. */
+/**
+ * Optional bounded publication and cooperative retirement for immutable {@link AdapterRegistry}
+ * snapshots.
+ *
+ * <p>Steady-state reads via {@link #tryAcquire()}, {@link Lease#snapshot()}, and {@link Lease#close()}
+ * are lock-free: when {@code maxLeases <= 16}, each cache-line-padded stripe owns a single permit
+ * (1 L1-local CAS + Dekker check on acquire, {@code lazySet} on release); larger bounds partition
+ * across 16 padded stripes. Publication ({@link #replace}) and retirement ({@link #close}) never
+ * block on active readers.</p>
+ */
 public final class RetiringRegistry<T> {
     /** Sign bit set on each stripe's slot refcount once retired; blocks new lock-free leases. */
     private static final int RETIRED_BIT = Integer.MIN_VALUE;
@@ -24,6 +33,10 @@ public final class RetiringRegistry<T> {
 
     private final State<T> state;
 
+    /**
+     * Creates a retiring registry with at most {@code maxLeases} concurrent reader leases and at
+     * most {@code maxSnapshots} live+retiring snapshots ({@code >= 2}).
+     */
     public RetiringRegistry(AdapterRegistry<T> initial, int maxLeases, int maxSnapshots, Runnable releaseInitial) {
         if (maxLeases <= 0) throw new IllegalArgumentException("maxLeases must be positive");
         if (maxSnapshots < 2) throw new IllegalArgumentException("maxSnapshots must be at least two");
@@ -33,7 +46,11 @@ public final class RetiringRegistry<T> {
                 new Slot<>(initial, releaseInitial, singlePermit ? 0 : stripeCount));
     }
 
-    /** Returns null when closed or when the shared lease bound is exhausted. */
+    /**
+     * Lock-free acquisition of a reader {@link Lease} on the current snapshot. Returns {@code null}
+     * when closed or when the {@code maxLeases} bound is exhausted. Callers must close every
+     * returned lease so retired snapshots can drain.
+     */
     public Lease<T> tryAcquire() {
         State<T> owner = state;
         return owner.singlePermit ? tryAcquireSinglePermit(owner) : tryAcquireStriped(owner);
@@ -111,11 +128,13 @@ public final class RetiringRegistry<T> {
 
     /** Publishes a validated replacement and returns the retired snapshot's release ticket. */
     public Retirement<T> replace(AdapterRegistry<T> replacement, Runnable releaseReplacement) {
-        Slot<T> next = new Slot<>(replacement, releaseReplacement, state.singlePermit ? 0 : state.permits.length);
+        Objects.requireNonNull(replacement);
+        Objects.requireNonNull(releaseReplacement);
         synchronized (state) {
             if (state.current == null) throw new IllegalStateException("Registry is closed: replace() was refused because this RetiringRegistry is closed and cannot be reopened.");
             if (state.snapshots.containsKey(replacement)) throw new IllegalArgumentException("Snapshot is current or retiring");
             if (state.snapshots.size() == state.maxSnapshots) throw new IllegalStateException("Snapshot capacity exhausted");
+            Slot<T> next = new Slot<>(replacement, releaseReplacement, state.singlePermit ? 0 : state.permits.length);
             Slot<T> previous = state.current;
             state.snapshots.put(replacement, next);
             state.current = next;

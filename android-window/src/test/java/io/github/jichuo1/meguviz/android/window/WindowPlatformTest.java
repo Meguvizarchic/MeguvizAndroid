@@ -398,6 +398,99 @@ public class WindowPlatformTest {
         }
     }
 
+    @Test public void childTargetInsetsLayoutsEnforceMutualExclusionClearTargetOnCloseAndSurviveDynamicRtlFlip() throws Exception {
+        FrameLayout scrimFrame = new FrameLayout(activity);
+        View card = new View(activity);
+        FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(40, 40);
+        cardParams.setMargins(2, 4, 6, 8);
+        scrimFrame.addView(card, cardParams);
+        root.addView(scrimFrame);
+        ViewScope scope = session.scope(scrimFrame);
+        InsetsSlot slot = InsetsSlot.claimExclusive(scope);
+        try {
+            InsetsSlot.LocalLayout cardMargins = slot.applyMarginsToOwnedContainer(card, WindowInsetsCompat.Type.systemBars());
+            // Mutual exclusion per (target, property): duplicate margin lease on same target is refused,
+            // while padding on the same target or margins on the frame itself remain independent.
+            assertThrows(IllegalStateException.class,
+                    () -> slot.applyMarginsToOwnedContainer(card, WindowInsetsCompat.Type.systemBars()));
+            InsetsSlot.LocalLayout cardPadding = slot.applyPaddingToOwnedContainer(card, WindowInsetsCompat.Type.systemBars());
+            assertThrows(IllegalStateException.class,
+                    () -> slot.applyPaddingToOwnedContainer(card, WindowInsetsCompat.Type.systemBars()));
+            assertThrows(NullPointerException.class,
+                    () -> slot.applyMarginsToOwnedContainer(null, WindowInsetsCompat.Type.systemBars()));
+
+            java.util.concurrent.atomic.AtomicReference<InsetsValue> delivered = new java.util.concurrent.atomic.AtomicReference<>();
+            slot.observe(snapshot -> delivered.set(snapshot.combined(WindowInsetsCompat.Type.systemBars())));
+            WindowInsetsCompat insets = new WindowInsetsCompat.Builder(attachedRootInsets())
+                    .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(10, 12, 14, 16)).build();
+            ViewCompat.dispatchApplyWindowInsets(scrimFrame, insets);
+            assertNotNull(delivered.get());
+            assertTrue(delivered.get().top > 0);
+            FrameLayout.LayoutParams applied = (FrameLayout.LayoutParams) card.getLayoutParams();
+            assertEquals(4 + delivered.get().top, applied.topMargin);
+            assertEquals(8 + delivered.get().bottom, applied.bottomMargin);
+            assertEquals(delivered.get().top, card.getPaddingTop());
+            assertEquals(delivered.get().bottom, card.getPaddingBottom());
+
+            // Closing LocalLayout restores baseline and clears its target reference to prevent leaks.
+            cardMargins.close();
+            cardPadding.close();
+            assertEquals(4, ((FrameLayout.LayoutParams) card.getLayoutParams()).topMargin);
+            assertEquals(8, ((FrameLayout.LayoutParams) card.getLayoutParams()).bottomMargin);
+            assertEquals(0, card.getPaddingTop());
+            java.lang.reflect.Field targetField = InsetsSlot.LocalLayout.class.getDeclaredField("target");
+            targetField.setAccessible(true);
+            assertNull("closed LocalLayout must release its target View", targetField.get(cardMargins));
+            assertNull("closed LocalLayout must release its target View", targetField.get(cardPadding));
+        } finally {
+            slot.close();
+            scope.close();
+            root.removeView(scrimFrame);
+        }
+
+        // Dynamic LTR -> RTL flip after initial layout resolution on a non-relative baseline must rebase cleanly.
+        int previousFlags = activity.getApplicationInfo().flags;
+        activity.getApplicationInfo().flags |= android.content.pm.ApplicationInfo.FLAG_SUPPORTS_RTL;
+        FrameLayout dynamicContainer = new FrameLayout(activity);
+        try {
+            dynamicContainer.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+            View rtlView = new View(activity);
+            rtlView.setPadding(3, 5, 11, 13);
+            dynamicContainer.addView(rtlView);
+            root.addView(dynamicContainer);
+            dynamicContainer.measure(View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY));
+            assertTrue(rtlView.isLayoutDirectionResolved());
+            assertEquals(View.LAYOUT_DIRECTION_LTR, rtlView.getLayoutDirection());
+
+            ViewScope rtlScope = session.scope(rtlView);
+            InsetsSlot rtlSlot = InsetsSlot.claimExclusive(rtlScope);
+            rtlSlot.applyPaddingToOwnedContainer(WindowInsetsCompat.Type.systemBars());
+            java.util.concurrent.atomic.AtomicReference<InsetsValue> rtlDelivered = new java.util.concurrent.atomic.AtomicReference<>();
+            rtlSlot.observe(snapshot -> rtlDelivered.set(snapshot.combined(WindowInsetsCompat.Type.systemBars())));
+            // Switch to RTL before first insets dispatch (baseline was already resolved as LTR!).
+            dynamicContainer.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+            dynamicContainer.measure(View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY));
+            assertEquals(View.LAYOUT_DIRECTION_RTL, rtlView.getLayoutDirection());
+
+            errors.clear();
+            WindowInsetsCompat rtlInsets = new WindowInsetsCompat.Builder(attachedRootInsets())
+                    .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(4, 6, 8, 10)).build();
+            ViewCompat.dispatchApplyWindowInsets(rtlView, rtlInsets);
+            assertTrue("Dynamic LTR->RTL flip must not fail ViewScope: " + errors, errors.isEmpty());
+            assertFalse(rtlScope.lifecycle().isClosed());
+            assertNotNull(rtlDelivered.get());
+            assertEquals(11 + rtlDelivered.get().right, rtlView.getPaddingStart());
+            assertEquals(3 + rtlDelivered.get().left, rtlView.getPaddingEnd());
+            rtlSlot.close();
+            rtlScope.close();
+        } finally {
+            root.removeView(dynamicContainer);
+            activity.getApplicationInfo().flags = previousFlags;
+        }
+    }
+
     private static Window.Callback wrapper(Window.Callback delegate) {
         return (Window.Callback) Proxy.newProxyInstance(Window.Callback.class.getClassLoader(), new Class<?>[]{Window.Callback.class},
                 (proxy, method, args) -> method.invoke(delegate, args));
