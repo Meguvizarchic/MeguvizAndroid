@@ -13,7 +13,7 @@
    - `Lease` 持有 `volatile AdapterRegistry<T> snapshot`（非 `null` 表示未关闭，`null` 表示已关闭），`snapshot()` 仅做一次 `volatile` 读即返回。
    - `Lease.close()` 不再获取全局 `synchronized (state)` 锁：通过 `AtomicReferenceFieldUpdater` 执行 `SNAPSHOT.compareAndSet(this, current, null)` 幂等线性化关闭，清空 `slot`/`state`/`permit` 强引用，随后在单许可路径执行释放语义 `ownedPermit.lazySet(null)`（免去热路径额外 StoreLoad 栅栏），或在分条路径递减 `SlotStripe` 与 `PermitStripe`。
 3. **写路径先校验后分配（Round 2）**：
-   - `replace(replacement, releaseReplacement)` 与 `close()` 仍仅在写路径短暂持 `synchronized (state)` 同步快照表与容量上限，绝不阻塞活跃读线程；Round 2 将参数空校验、关闭态/重复快照/容量检查全部移至分配 `new Slot<>(...)` 之前，拒收时零无效 `SlotStripe[16]` 分配。
+   - `replace(replacement, releaseReplacement)` 与 `close()` 仍仅在写路径短暂持 `synchronized (state)` 同步快照表与容量上限，不阻塞活跃读线程；Round 2 将参数空校验、关闭态/重复快照/容量检查全部移至分配 `new Slot<>(...)` 之前，拒收时零无效 `SlotStripe[16]` 分配。
 
 ## 二、JMM 正确性论证
 

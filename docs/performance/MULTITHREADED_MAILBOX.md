@@ -1,6 +1,6 @@
 # BoundedMailbox 多线程生产者用法（快捷入口）
 
-> 本页已收束至权威手册 **[MAILBOX_API.md](MAILBOX_API.md)**（涵盖完整提交入口、`tryOffer*` / `Offers.submitWithoutHandles()` 零分配快路径、并发契约、线程边界与反模式对照）。
+> 本页内容已合并至主文档 **[MAILBOX_API.md](MAILBOX_API.md)**（涵盖完整提交入口、`tryOffer*` / `Offers.submitWithoutHandles()` 零分配快路径、并发契约、线程边界与常见误区对照）。
 
 ## 核心要点速记
 

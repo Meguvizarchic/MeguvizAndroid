@@ -31,7 +31,7 @@ MODULES = ('android-runtime', 'android-window', 'android-lifecycle')
 API_MODULES = MODULES + ('android-resources-loader',)
 TEST_MODULES = MODULES + ('android-resources-loader',)
 GROUP = 'io.github.jichuo1.meguviz'
-VERSION = '1.2.0'
+VERSION = '1.2.3'
 FORBIDDEN = ('com.highcapable.betterandroid', 'com.highcapable.hikage', 'com.highcapable.kavaref',
              'io.github.libxposed', 'LumenCoacervationEngine')
 FORBIDDEN_API = FORBIDDEN + ('io.github.jichuo1.meguviz.android.testfixture', 'meguviz.ui.', 'meguviz.ref.', 'meguviz.dex.')
