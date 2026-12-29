@@ -14,7 +14,10 @@ import java.util.Objects;
 public final class Registration implements AutoCloseable {
     private final OwnerDispatcher owner;
     private Runnable release;
-    private Runnable ownerRelease;
+    /** Owning scope; kept named {@code ownerRelease} for ownership-cleanup contract tests. */
+    private LifecycleScope ownerRelease;
+    Registration previousLink;
+    Registration nextLink;
 
     public Registration(OwnerDispatcher owner, Runnable release) {
         this.owner = Objects.requireNonNull(owner);
@@ -24,11 +27,21 @@ public final class Registration implements AutoCloseable {
 
     public boolean isClosed() { owner.checkOwner(); return release == null; }
 
-    void ownedBy(Runnable onClose) {
+    void ownedBy(LifecycleScope scope) {
         owner.checkOwner();
         if (release == null) throw new IllegalStateException("Registration closed: it was already released, so it cannot be handed to an owner. Register again to get a new one.");
         if (ownerRelease != null) throw new IllegalStateException("Registration already has an owner");
-        ownerRelease = Objects.requireNonNull(onClose);
+        ownerRelease = Objects.requireNonNull(scope);
+    }
+
+    void detachFromOwner() {
+        ownerRelease = null;
+        previousLink = null;
+        nextLink = null;
+    }
+
+    boolean isOwnedBy(LifecycleScope scope) {
+        return ownerRelease == scope;
     }
 
     @Override public void close() {
@@ -36,10 +49,10 @@ public final class Registration implements AutoCloseable {
         Runnable callback = release;
         if (callback == null) return;
         release = null;
-        Runnable detach = ownerRelease; ownerRelease = null;
+        LifecycleScope scope = ownerRelease;
+        if (scope != null) scope.unlink(this);
         Throwable first = null;
-        try { if (detach != null) detach.run(); } catch (Throwable failure) { first = failure; }
-        try { callback.run(); } catch (Throwable failure) { first = Failures.combine(first, failure); }
+        try { callback.run(); } catch (Throwable failure) { first = failure; }
         if (first != null) {
             Failures.rethrowFatal(first);
             if (first instanceof RuntimeException) throw (RuntimeException) first;

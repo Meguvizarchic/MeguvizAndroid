@@ -5,22 +5,34 @@ public final class io.github.jichuo1.meguviz.android.extensions.AndroidVersion {
   public static final int Q;
   public static final int R;
   public static final int S;
+  public static final int S_V2;
   public static final int T;
   public static final int U;
+  public static final int V;
   public static final int BAKLAVA;
   public final int getCode();
   public final boolean isAtLeast(int);
   public final boolean isLessThan(int);
   public final boolean isAtMost(int);
+  public final boolean isAtLeastFull(int, int);
 }
 Compiled from "MailboxExtensions.kt"
 public final class io.github.jichuo1.meguviz.android.extensions.MailboxExtensionsKt {
   public static final int submitBatch(io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Offers, kotlin.jvm.functions.Function1<? super io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Offers, kotlin.Unit>);
 }
 Compiled from "PlatformExtensions.kt"
+final class io.github.jichuo1.meguviz.android.extensions.PackageManagerApi33 {
+  public static final io.github.jichuo1.meguviz.android.extensions.PackageManagerApi33 INSTANCE;
+  public final android.content.pm.ActivityInfo getActivityInfo(android.content.pm.PackageManager, android.content.ComponentName);
+}
+Compiled from "PlatformExtensions.kt"
 public final class io.github.jichuo1.meguviz.android.extensions.PlatformExtensionsKt {
   public static final long getVersionCodeCompat(android.content.pm.PackageInfo);
   public static final boolean isUiInNightMode(android.content.res.Configuration);
+  public static final int toPx(int, android.content.Context);
+  public static final int toPx(int, android.content.res.Resources);
+  public static final float toPx(float, android.content.Context);
+  public static final float toPx(float, android.content.res.Resources);
   public static final <N extends java.lang.Number> N toPx(N, android.content.Context);
   public static final <N extends java.lang.Number> N toPx(N, android.content.res.Resources);
   public static final <N extends java.lang.Number> N dpToPixels(N, float);
@@ -138,18 +150,16 @@ public final class io.github.jichuo1.meguviz.android.window.ObserverRegistration
   public static io.github.jichuo1.meguviz.android.runtime.core.Registration onPreDraw(io.github.jichuo1.meguviz.android.window.ViewScope, java.lang.Runnable);
 }
 Compiled from "ObserverRegistration.java"
-class io.github.jichuo1.meguviz.android.window.ObserverRegistration$1 implements io.github.jichuo1.meguviz.android.window.ObserverLease$Access<android.view.ViewTreeObserver> {
+final class io.github.jichuo1.meguviz.android.window.ObserverRegistration$PreDrawBinding implements android.view.ViewTreeObserver$OnPreDrawListener, android.view.View$OnAttachStateChangeListener, io.github.jichuo1.meguviz.android.window.ObserverLease$Access<android.view.ViewTreeObserver> {
+  public boolean onPreDraw();
+  public void onViewAttachedToWindow(android.view.View);
+  public void onViewDetachedFromWindow(android.view.View);
   public boolean alive(android.view.ViewTreeObserver);
   public void add(android.view.ViewTreeObserver);
   public void remove(android.view.ViewTreeObserver);
   public void remove(java.lang.Object);
   public void add(java.lang.Object);
   public boolean alive(java.lang.Object);
-}
-Compiled from "ObserverRegistration.java"
-class io.github.jichuo1.meguviz.android.window.ObserverRegistration$2 implements android.view.View$OnAttachStateChangeListener {
-  public void onViewAttachedToWindow(android.view.View);
-  public void onViewDetachedFromWindow(android.view.View);
 }
 Compiled from "ViewScope.java"
 public final class io.github.jichuo1.meguviz.android.window.ViewScope implements java.lang.AutoCloseable {
@@ -179,6 +189,9 @@ Compiled from "WindowCallbackLease.java"
 public final class io.github.jichuo1.meguviz.android.window.WindowCallbackLease implements java.lang.AutoCloseable {
   public static io.github.jichuo1.meguviz.android.window.WindowCallbackLease install(io.github.jichuo1.meguviz.android.window.WindowSession, java.util.function.UnaryOperator<android.view.Window$Callback>);
   public void close();
+}
+Compiled from "WindowCallbackLease.java"
+final class io.github.jichuo1.meguviz.android.window.WindowCallbackLease$Node {
 }
 Compiled from "WindowSession.java"
 public final class io.github.jichuo1.meguviz.android.window.WindowSession implements java.lang.AutoCloseable {
@@ -217,6 +230,8 @@ public final class io.github.jichuo1.meguviz.android.window.WindowSession$Permis
 }
 Compiled from "WindowSession.java"
 public final class io.github.jichuo1.meguviz.android.window.WindowSession$WindowFrameChannel implements java.lang.AutoCloseable {
+  public boolean isClosed();
+  public void onClose(java.lang.Runnable);
   public void requestFrame();
   public void cancelPending();
   public void close();

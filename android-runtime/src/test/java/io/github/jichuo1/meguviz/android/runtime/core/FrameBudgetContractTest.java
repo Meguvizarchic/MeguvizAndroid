@@ -91,4 +91,18 @@ public class FrameBudgetContractTest {
         first[0].requestFrame(); scheduler.close();
         assertNull(driver.pending); assertEquals(1, driver.removals);
     }
+
+    @Test public void primitiveDeadlineAccessorsMatchBoxedValues() {
+        FrameTick unknown = new FrameTick(1L, 100L, false, 0L, 0L);
+        assertFalse(unknown.hasDeadline());
+        assertEquals(-1L, unknown.deadlineNanosOr(-1L));
+        assertNull(unknown.deadlineNanos());
+        assertNull(unknown.expectedPresentationNanos());
+
+        FrameTick known = new FrameTick(2L, 100L, true, 200L, 250L);
+        assertTrue(known.hasDeadline());
+        assertEquals(200L, known.deadlineNanosOr(-1L));
+        assertEquals(Long.valueOf(200L), known.deadlineNanos());
+        assertEquals(Long.valueOf(250L), known.expectedPresentationNanos());
+    }
 }

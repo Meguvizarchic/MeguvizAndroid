@@ -1,11 +1,61 @@
-name: Verify development candidate manually
+name: Verify MeguvizAndroid
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  host:
+  host-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
+      - name: Install exact Android SDK
+        run: |
+          sdkmanager "platforms;android-37.0" "platforms;android-37.2" "build-tools;37.0.0"
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > samples/local.properties
+          chmod +x gradlew
+      - name: Verification negative contracts
+        run: python3 -m unittest discover -s scripts -p 'test_verification.py' -v
+      - name: Prepare exact local candidate inputs
+        run: |
+          ./gradlew dumpApi --console=plain --no-daemon
+          python3 scripts/verification.py consumer-pin
+      - name: Current source host gate
+        run: ./gradlew verifyHost --console=plain --no-daemon
+      - name: Compile host-core microbenchmarks
+        run: |
+          mkdir -p build/host-core-bench
+          javac -d build/host-core-bench \
+            android-runtime/src/main/java/io/github/jichuo1/meguviz/android/runtime/core/*.java \
+            benchmarks/host-core/*.java
+      - name: Upload failure reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-linux-reports
+          path: |
+            verification/gates/
+            **/build/reports/
+            **/build/test-results/
+          retention-days: 7
+
+  host-windows:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
@@ -18,7 +68,7 @@ jobs:
       - name: Install exact Android SDK
         shell: pwsh
         run: |
-          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0'
+          sdkmanager 'platforms;android-37.0' 'platforms;android-37.2' 'build-tools;37.0.0'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sdk = $env:ANDROID_HOME.Replace('\','/').Replace(':','\:')
           "sdk.dir=$sdk`n" | Set-Content -Encoding ascii -NoNewline local.properties
@@ -33,5 +83,5 @@ jobs:
       - name: Current source host gate
         shell: pwsh
         run: ./scripts/run-gradle.ps1 verifyHost
-  # No remote artifact upload and no automatic push/PR execution.
   # Device/performance/release acceptance still requires its explicit controlled matrix.
+

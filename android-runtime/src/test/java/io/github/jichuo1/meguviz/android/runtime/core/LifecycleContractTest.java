@@ -149,4 +149,117 @@ public class LifecycleContractTest {
         java.lang.reflect.Field field = BindingLease.class.getDeclaredField("closeListener"); field.setAccessible(true);
         assertNull(field.get(lease));
     }
+
+    @Test public void onCloseRunsAfterOwnedRegistrationsInFifoOrder() throws Exception {
+        ControlledRuntime runtime = new ControlledRuntime();
+        LifecycleScope scope = runtime.activeScope();
+        java.util.List<String> order = new java.util.ArrayList<>();
+        scope.onClose(() -> order.add("owner"));
+        assertThrows(IllegalStateException.class, () -> scope.onClose(() -> {}));
+        scope.own(new Registration(runtime, () -> order.add("first")));
+        scope.own(new Registration(runtime, () -> order.add("second")));
+        scope.close();
+        assertEquals(java.util.Arrays.asList("first", "second", "owner"), order);
+        assertEquals(0, scope.registrationCount());
+        java.lang.reflect.Field field = LifecycleScope.class.getDeclaredField("closeListener"); field.setAccessible(true);
+        assertNull(field.get(scope));
+
+        // observeActive: fires only on actual isActive() flips, never on registration or close, and is reentrancy-safe.
+        ControlledRuntime activeRuntime = new ControlledRuntime();
+        LifecycleScope observed = new LifecycleScope(activeRuntime, activeRuntime.errors::add);
+        java.util.List<Boolean> events = new java.util.ArrayList<>();
+        Registration reg1 = observed.own(observed.observeActive(events::add));
+        assertTrue("registration alone must not notify", events.isEmpty());
+        observed.setAttached(true);
+        assertTrue("still inactive until started", events.isEmpty());
+        observed.setStarted(true);
+        assertEquals(java.util.Arrays.asList(Boolean.TRUE), events);
+        observed.setStarted(true); // idempotent: no duplicate callback
+        assertEquals(java.util.Arrays.asList(Boolean.TRUE), events);
+        observed.setVisible(false);
+        observed.setVisible(true);
+        observed.setAttached(false);
+        observed.setAttached(true);
+        assertEquals(java.util.Arrays.asList(Boolean.TRUE, Boolean.FALSE, Boolean.TRUE, Boolean.FALSE, Boolean.TRUE), events);
+
+        // Reentrant unregister of sibling + reentrant state flip must suppress stale outer notification.
+        java.util.List<String> reentrantLog = new java.util.ArrayList<>();
+        Registration[] siblingHolder = new Registration[1];
+        Registration regUnregister = observed.observeActive(active -> {
+            reentrantLog.add("first:" + active);
+            if (!active) siblingHolder[0].close();
+        });
+        siblingHolder[0] = observed.observeActive(active -> reentrantLog.add("second:" + active));
+        observed.setVisible(false);
+        assertEquals(java.util.Arrays.asList("first:false"), reentrantLog);
+        regUnregister.close();
+
+        reentrantLog.clear();
+        Registration regFlipper = observed.observeActive(active -> {
+            reentrantLog.add("flipper:" + active);
+            if (active) observed.setStarted(false);
+        });
+        Registration regTrailing = observed.observeActive(active -> reentrantLog.add("trailing:" + active));
+        observed.setVisible(true); // flips false->true, flipper synchronously flips back true->false
+        assertEquals(java.util.Arrays.asList("flipper:true", "flipper:false", "trailing:false"), reentrantLog);
+        regFlipper.close(); regTrailing.close();
+
+        // close() must not invoke active observers and clears references; closed scope refuses observeActive.
+        observed.setStarted(true);
+        events.clear();
+        observed.close();
+        assertTrue("close must not deliver active callback", events.isEmpty());
+        assertTrue(reg1.isClosed());
+        assertThrows(IllegalStateException.class, () -> observed.observeActive(active -> {}));
+
+        // Throwing observer fails-closed and reports to ErrorSink.
+        ControlledRuntime failRuntime = new ControlledRuntime();
+        LifecycleScope failing = new LifecycleScope(failRuntime, failRuntime.errors::add);
+        failing.observeActive(active -> { throw new IllegalStateException("observer boom"); });
+        failing.setAttached(true);
+        failing.setStarted(true);
+        assertTrue(failing.isClosed());
+        assertEquals(1, failRuntime.errors.size());
+        assertEquals("observer boom", failRuntime.errors.get(0).getMessage());
+    }
+
+    @Test public void commitCallbackClosingScopeBeforeThrowingStillReportsToErrorSink() {
+        ControlledRuntime runtime = new ControlledRuntime();
+        LifecycleScope scope = runtime.activeScope();
+        WorkToken token = scope.lease(LifecycleScope.ALL).token();
+        LifecycleScope.CommitResult result = scope.commit(token, () -> {
+            scope.close();
+            throw new IllegalStateException("commit after close");
+        });
+        assertEquals(LifecycleScope.CommitResult.FAILED, result);
+        assertTrue(scope.isClosed());
+        assertEquals(1, runtime.errors.size());
+        assertEquals("commit after close", runtime.errors.get(0).getMessage());
+    }
+
+    @Test public void requestClosePostFailureDoesNotOverwriteCompletedOwnerClose() {
+        ControlledRuntime runtime = new ControlledRuntime();
+        AtomicReference<LifecycleScope> holder = new AtomicReference<>();
+        OwnerDispatcher racingDispatcher = new OwnerDispatcher() {
+            private final Thread owner = Thread.currentThread();
+            @Override public boolean isOwnerThread() { return Thread.currentThread() == owner; }
+            @Override public boolean post(Runnable callback) {
+                // Simulate owner completing close() before rejected post returns.
+                holder.get().close();
+                return false;
+            }
+            @Override public void remove(Runnable callback) { }
+        };
+        LifecycleScope scope = new LifecycleScope(racingDispatcher, runtime.errors::add);
+        holder.set(scope);
+        // Close runs synchronously via test hook on owner thread when post is called from owner;
+        // verify completed request cannot be overwritten by recordPostFailure.
+        scope.close();
+        LifecycleScope.CloseRequest request = scope.requestClose();
+        assertTrue(request.accepted());
+        assertTrue(request.completed());
+        assertNull(request.failure());
+        request.recordPostFailure(new IllegalStateException("late failure"));
+        assertNull("late post failure must not overwrite completed close", request.failure());
+    }
 }

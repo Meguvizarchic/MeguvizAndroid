@@ -243,6 +243,161 @@ public class WindowPlatformTest {
         assertFalse(owner.tasks.isEmpty()); owner.tasks.removeFirst().run(); assertTrue(close.get().completed());
         assertEquals(0, scope.lifecycle().registrationCount());
     }
+    @Test public void outOfOrderCallbackLeasesAndNullCallbackAreHandledSafely() {
+        Window window = activity.getWindow();
+        Window.Callback original = window.getCallback();
+        assertNotNull(original);
+        WindowCallbackLease first = WindowCallbackLease.install(session, WindowPlatformTest::wrapper);
+        Window.Callback firstInstalled = window.getCallback();
+        WindowCallbackLease second = WindowCallbackLease.install(session, WindowPlatformTest::wrapper);
+        Window.Callback secondInstalled = window.getCallback();
+        assertNotSame(original, firstInstalled);
+        assertNotSame(firstInstalled, secondInstalled);
+        // Closing the inner lease first must not let closing the outer lease resurrect it.
+        first.close();
+        assertSame(secondInstalled, window.getCallback());
+        second.close();
+        assertSame(original, window.getCallback());
+
+        try {
+            window.setCallback(null);
+            assertThrows(IllegalStateException.class, () -> WindowCallbackLease.install(session, WindowPlatformTest::wrapper));
+        } finally {
+            window.setCallback(original);
+        }
+
+        // Verify chain nodes hold callbacks via WeakReference so leaked leases cannot pin Activity/PhoneWindow.
+        try {
+            Class<?> nodeClass = Class.forName(WindowCallbackLease.class.getName() + "$Node");
+            assertEquals(java.lang.ref.WeakReference.class, nodeClass.getDeclaredField("installed").getType());
+            assertEquals(java.lang.ref.WeakReference.class, nodeClass.getDeclaredField("previous").getType());
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+        }
+    }
+
+    @Test public void closeOrderChannelHooksAttachRaceAndLocalLayoutRecoveryHold() {
+        // Child registrations run before owner resources close.
+        View orderView = new View(activity); root.addView(orderView);
+        ViewScope orderScope = session.scope(orderView, "child-order");
+        io.github.jichuo1.meguviz.android.runtime.resources.ResourceScope localResources = orderScope.resources();
+        AtomicInteger sawLiveResources = new AtomicInteger();
+        orderScope.own(new Registration(owner, () -> {
+            assertNotNull(localResources.state().snapshot());
+            sawLiveResources.incrementAndGet();
+        }));
+        orderScope.close();
+        assertEquals(1, sawLiveResources.get());
+        assertThrows(IllegalStateException.class, () -> localResources.state().snapshot());
+        root.removeView(orderView);
+
+        // WindowFrameChannel onClose / isClosed contracts.
+        AtomicInteger closeHooks = new AtomicInteger();
+        WindowSession.WindowFrameChannel channel = session.openFrameChannel(new Object(), (tick, quota) -> 0, 1);
+        assertFalse(channel.isClosed());
+        channel.onClose(closeHooks::incrementAndGet);
+        channel.close(); channel.close();
+        assertTrue(channel.isClosed());
+        assertEquals(1, closeHooks.get());
+        assertThrows(IllegalStateException.class, () -> channel.onClose(() -> {}));
+
+        // Attach snapshot race: an earlier attach listener closing the scope must not crash ObserverRegistration.
+        View raceView = new View(activity);
+        ViewScope raceScope = session.scope(raceView);
+        raceView.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) { raceScope.close(); }
+            @Override public void onViewDetachedFromWindow(View v) { }
+        });
+        ObserverRegistration.onPreDraw(raceScope, () -> fail("closed scope preDraw must not run"));
+        root.addView(raceView);
+        assertTrue(raceScope.lifecycle().isClosed());
+        root.removeView(raceView);
+
+        // Callback that closes its own scope before throwing must still report to ErrorSink.
+        errors.clear();
+        View selfCloseView = new View(activity); root.addView(selfCloseView);
+        ViewScope selfCloseScope = session.scope(selfCloseView);
+        ObserverRegistration.onPreDraw(selfCloseScope, () -> {
+            selfCloseScope.close();
+            throw new IllegalStateException("thrown after self-close");
+        });
+        root.getViewTreeObserver().dispatchOnPreDraw();
+        assertEquals(1, errors.size());
+        assertEquals("thrown after self-close", errors.get(0).getMessage());
+        root.removeView(selfCloseView);
+
+        // LocalLayout margin close tolerates external LayoutParams replacement and RTL unresolved baseline.
+        View marginView = new View(activity);
+        root.addView(marginView, new FrameLayout.LayoutParams(20, 20));
+        ViewScope marginScope = session.scope(marginView);
+        InsetsSlot marginSlot = InsetsSlot.claimExclusive(marginScope);
+        InsetsSlot.LocalLayout marginLease = marginSlot.applyMarginsToOwnedContainer(WindowInsetsCompat.Type.systemBars());
+        marginView.setLayoutParams(new android.view.ViewGroup.LayoutParams(20, 20));
+        marginLease.close();
+        marginSlot.close(); marginScope.close(); root.removeView(marginView);
+
+        int previousFlags = activity.getApplicationInfo().flags;
+        activity.getApplicationInfo().flags |= android.content.pm.ApplicationInfo.FLAG_SUPPORTS_RTL;
+        FrameLayout rtlContainer = new FrameLayout(activity);
+        try {
+            rtlContainer.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+            root.addView(rtlContainer);
+            View rtlView = new View(activity);
+            rtlView.setPadding(1, 2, 3, 4);
+            ViewScope rtlScope = session.scope(rtlView);
+            InsetsSlot rtlSlot = InsetsSlot.claimExclusive(rtlScope);
+            rtlSlot.applyPaddingToOwnedContainer(WindowInsetsCompat.Type.systemBars());
+            java.util.concurrent.atomic.AtomicReference<InsetsValue> rtlDelivered = new java.util.concurrent.atomic.AtomicReference<>();
+            rtlSlot.observe(snapshot -> rtlDelivered.set(snapshot.combined(WindowInsetsCompat.Type.systemBars())));
+            rtlContainer.addView(rtlView);
+            rtlContainer.measure(View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY));
+            assertEquals(View.LAYOUT_DIRECTION_RTL, rtlView.getLayoutDirection());
+            WindowInsetsCompat rtlInsets = new WindowInsetsCompat.Builder(attachedRootInsets())
+                    .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(4, 5, 6, 7)).build();
+            errors.clear();
+            ViewCompat.dispatchApplyWindowInsets(rtlView, rtlInsets);
+            assertTrue("Unexpected RTL baseline errors: " + errors, errors.isEmpty());
+            assertFalse(rtlScope.lifecycle().isClosed());
+            assertNotNull(rtlDelivered.get());
+            assertEquals(3 + rtlDelivered.get().right, rtlView.getPaddingStart());
+            assertEquals(1 + rtlDelivered.get().left, rtlView.getPaddingEnd());
+            rtlSlot.close();
+            assertEquals(1, rtlView.getPaddingLeft());
+            assertEquals(3, rtlView.getPaddingRight());
+            rtlScope.close();
+        } finally {
+            root.removeView(rtlContainer);
+            activity.getApplicationInfo().flags = previousFlags;
+        }
+
+        // InsetsSlot dispatch stops iterating observers once parent session admission closes mid-dispatch.
+        View stopView = new View(activity);
+        root.addView(stopView);
+        WindowSession observeSession = WindowSession.open(owner, scheduler, activity.getWindow(), activity,
+                "insets-stop", WindowSession.Permission.OBSERVE, errors::add);
+        try {
+            observeSession.setStarted(true);
+            ViewScope stopScope = observeSession.scope(stopView);
+            InsetsSlot stopSlot = InsetsSlot.claimExclusive(stopScope);
+            AtomicInteger firstCalls = new AtomicInteger();
+            AtomicInteger secondCalls = new AtomicInteger();
+            stopSlot.observe(snapshot -> {
+                firstCalls.incrementAndGet();
+                Thread bg = new Thread(observeSession::requestClose);
+                bg.start();
+                try { bg.join(); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            });
+            stopSlot.observe(snapshot -> secondCalls.incrementAndGet());
+            ViewCompat.dispatchApplyWindowInsets(stopView, attachedRootInsets());
+            assertEquals(1, firstCalls.get());
+            assertEquals(0, secondCalls.get());
+        } finally {
+            observeSession.close();
+            root.removeView(stopView);
+        }
+    }
+
     private static Window.Callback wrapper(Window.Callback delegate) {
         return (Window.Callback) Proxy.newProxyInstance(Window.Callback.class.getClassLoader(), new Class<?>[]{Window.Callback.class},
                 (proxy, method, args) -> method.invoke(delegate, args));

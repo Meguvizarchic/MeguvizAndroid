@@ -39,4 +39,27 @@ public class ResourceScopePlatformTest {
             assertThrows(IllegalStateException.class, () -> scope.owns(activity.getResources()));
         }
     }
+
+    @Test public void unchangedRefreshPreservesTokenAndMainThreadDispatcherGuardsNulls() {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            MainThreadDispatcher shared = MainThreadDispatcher.shared();
+            assertSame(shared, MainThreadDispatcher.shared());
+            assertTrue(shared.isOwnerThread());
+            assertThrows(NullPointerException.class, () -> shared.post(null));
+            boolean[] ran = {false};
+            assertTrue(shared.post(() -> ran[0] = true));
+            shared.remove(null); // Must be a no-op and never wipe unrelated queued callbacks.
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertTrue("remove(null) must not clear unrelated posted callbacks", ran[0]);
+
+            ResourceScope scope = new ResourceScope(shared, activity, "host", 4);
+            ResourceState.Token all = scope.state().token(ResourceState.ALL);
+            ResourceSnapshot before = scope.state().snapshot();
+            scope.refreshConfiguration();
+            assertTrue("unchanged refresh must keep tokens current", scope.state().isCurrent(all));
+            assertSame("unchanged refresh must keep the existing snapshot instance", before, scope.state().snapshot());
+            scope.close();
+        }
+    }
 }

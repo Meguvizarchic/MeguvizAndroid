@@ -8,12 +8,13 @@
 
 package io.github.jichuo1.meguviz.android.runtime.core;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,14 +25,18 @@ import java.util.Set;
 public final class AdapterRegistry<T> {
     public static final int SPI_MAJOR = 1;
     public static final int SPI_MINOR = 0;
-    private final Map<String, Provider<T>> providers;
     private final Map<String, Provider<T>> selected;
-    private long candidateChecks;
+    private final List<Descriptor> descriptorList;
+    private final long candidateChecks;
 
     public AdapterRegistry(Collection<Provider<T>> providers, Set<String> grantedPermissions,
                            Set<String> environmentCapabilities, Map<String, String> overrides) {
         Objects.requireNonNull(providers); Objects.requireNonNull(grantedPermissions);
         Objects.requireNonNull(environmentCapabilities); Objects.requireNonNull(overrides);
+        for (Map.Entry<String, String> entry : overrides.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null)
+                throw new IllegalArgumentException("Invalid override: " + entry.getKey());
+        }
         Map<String, Provider<T>> byId = new LinkedHashMap<>();
         Set<String> available = new HashSet<>(environmentCapabilities);
         for (Provider<T> provider : providers) {
@@ -49,42 +54,80 @@ public final class AdapterRegistry<T> {
             if (!available.containsAll(descriptor.requires)) throw new IllegalArgumentException("Missing capabilities: " + descriptor.id);
             if (!byId.keySet().containsAll(descriptor.dependencies)) throw new IllegalArgumentException("Missing dependency: " + descriptor.id);
         }
-        Set<String> visited = new HashSet<>();
-        for (String id : byId.keySet()) visit(id, byId, visited, new HashSet<>());
+        checkAcyclic(byId);
         Map<String, List<Provider<T>>> choices = new HashMap<>();
         for (Provider<T> provider : byId.values()) {
             for (String capability : provider.descriptor.provides)
                 choices.computeIfAbsent(capability, ignored -> new ArrayList<>()).add(provider);
         }
-        Map<String, Provider<T>> selected = new HashMap<>();
+        long checks = 0L;
+        Map<String, Provider<T>> resolved = new HashMap<>(choices.size() * 2);
         for (Map.Entry<String, List<Provider<T>>> entry : choices.entrySet()) {
+            String capability = entry.getKey();
             List<Provider<T>> candidates = entry.getValue();
-            candidateChecks += candidates.size();
-            candidates.sort(Comparator.<Provider<T>>comparingInt(value -> value.descriptor.priority).reversed()
-                    .thenComparing(value -> value.descriptor.id));
-            String override = overrides.get(entry.getKey());
+            checks += candidates.size();
+            String override = overrides.get(capability);
             Provider<T> winner;
             if (override != null) {
                 winner = byId.get(override);
-                if (winner == null || !winner.descriptor.provides.contains(entry.getKey()))
-                    throw new IllegalArgumentException("Invalid override: " + entry.getKey());
+                if (winner == null || !winner.descriptor.provides.contains(capability))
+                    throw new IllegalArgumentException("Invalid override: " + capability);
             } else {
                 winner = candidates.get(0);
-                if (candidates.size() > 1 && winner.descriptor.priority == candidates.get(1).descriptor.priority)
-                    throw new IllegalArgumentException("Equal-priority conflict: " + entry.getKey());
+                int bestPriority = winner.descriptor.priority;
+                boolean tie = false;
+                for (int i = 1, n = candidates.size(); i < n; i++) {
+                    Provider<T> candidate = candidates.get(i);
+                    int priority = candidate.descriptor.priority;
+                    if (priority > bestPriority) {
+                        winner = candidate;
+                        bestPriority = priority;
+                        tie = false;
+                    } else if (priority == bestPriority) {
+                        tie = true;
+                    }
+                }
+                if (tie) throw new IllegalArgumentException("Equal-priority conflict: " + capability);
             }
-            selected.put(entry.getKey(), winner);
+            resolved.put(capability, winner);
         }
         if (!choices.keySet().containsAll(overrides.keySet())) throw new IllegalArgumentException("Override for unknown capability");
-        this.providers = Collections.unmodifiableMap(new LinkedHashMap<>(byId));
-        this.selected = Collections.unmodifiableMap(selected);
+        List<Descriptor> allDescriptors = new ArrayList<>(byId.size());
+        for (Provider<T> provider : byId.values()) allDescriptors.add(provider.descriptor);
+        this.descriptorList = Collections.unmodifiableList(allDescriptors);
+        this.selected = resolved;
+        this.candidateChecks = checks;
     }
 
-    private static <T> void visit(String id, Map<String, Provider<T>> providers, Set<String> visited, Set<String> visiting) {
-        if (visited.contains(id)) return;
-        if (!visiting.add(id)) throw new IllegalArgumentException("Dependency cycle at " + id);
-        for (String dependency : providers.get(id).descriptor.dependencies) visit(dependency, providers, visited, visiting);
-        visiting.remove(id); visited.add(id);
+    /** Iterative 3-color DFS so deep provider graphs never overflow the call stack. */
+    private static <T> void checkAcyclic(Map<String, Provider<T>> providers) {
+        if (providers.isEmpty()) return;
+        Map<String, Integer> color = new HashMap<>(providers.size() * 2);
+        ArrayDeque<String> nodes = new ArrayDeque<>();
+        ArrayDeque<Iterator<String>> edges = new ArrayDeque<>();
+        for (String start : providers.keySet()) {
+            if (color.containsKey(start)) continue;
+            color.put(start, 1);
+            nodes.push(start);
+            edges.push(providers.get(start).descriptor.dependencies.iterator());
+            while (!nodes.isEmpty()) {
+                Iterator<String> nextDeps = edges.peek();
+                if (nextDeps.hasNext()) {
+                    String dependency = nextDeps.next();
+                    Integer state = color.get(dependency);
+                    if (state == null) {
+                        color.put(dependency, 1);
+                        nodes.push(dependency);
+                        edges.push(providers.get(dependency).descriptor.dependencies.iterator());
+                    } else if (state == 1) {
+                        throw new IllegalArgumentException("Dependency cycle at " + dependency);
+                    }
+                } else {
+                    color.put(nodes.pop(), 2);
+                    edges.pop();
+                }
+            }
+        }
     }
 
     public T bind(String capability) {
@@ -98,9 +141,7 @@ public final class AdapterRegistry<T> {
         return provider.descriptor;
     }
     public Collection<Descriptor> descriptors() {
-        List<Descriptor> result = new ArrayList<>();
-        for (Provider<T> provider : providers.values()) result.add(provider.descriptor);
-        return Collections.unmodifiableList(result);
+        return descriptorList;
     }
     public long candidateChecks() { return candidateChecks; }
 
@@ -142,6 +183,8 @@ public final class AdapterRegistry<T> {
             return value;
         }
         private static Set<String> copy(Set<String> values) {
+            Objects.requireNonNull(values);
+            if (values.isEmpty()) return Collections.emptySet();
             Set<String> copy = new HashSet<>();
             for (String value : values) copy.add(text(value));
             return Collections.unmodifiableSet(copy);

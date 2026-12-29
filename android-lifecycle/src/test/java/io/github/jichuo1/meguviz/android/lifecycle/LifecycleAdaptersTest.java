@@ -70,4 +70,45 @@ public class LifecycleAdaptersTest {
             assertTrue(child.lifecycle().isClosed()); assertFalse(parent.lifecycle().isClosed());
         } finally { child.close(); parent.close(); dialogController.pause().stop().destroy(); }
     }
+
+    @Test public void manualOwnerAfterCloseAndBindViewOwnerDuringParentClosingAreSafe() throws InterruptedException {
+        ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup().visible();
+        Activity activity = controller.get();
+        FrameLayout root = new FrameLayout(activity);
+        View view = new View(activity);
+        root.addView(view);
+        activity.setContentView(root);
+        WindowSession session = WindowSession.open(activity.getWindow(), activity, "lifecycle-edge", WindowSession.Permission.OBSERVE);
+        try {
+            ManualWindowOwner manual = new ManualWindowOwner(session);
+            manual.onStart();
+            assertTrue(session.lifecycle().isActive());
+
+            Owner viewOwner = new Owner();
+            viewOwner.lifecycle.setCurrentState(Lifecycle.State.STARTED);
+            ViewScope scope = session.scope(view);
+            io.github.jichuo1.meguviz.android.runtime.core.Registration reg = LifecycleAdapters.bindViewOwner(viewOwner, scope);
+
+            // Simulate background requestClose(): parent admission is closed before main-thread close runs.
+            Thread closer = new Thread(session::requestClose);
+            closer.start();
+            closer.join();
+            assertTrue(session.lifecycle().admissionClosed());
+
+            // Late view lifecycle transitions and registration close must not throw on closing parent session.
+            viewOwner.lifecycle.setCurrentState(Lifecycle.State.CREATED);
+            reg.close();
+            manual.onStop();
+            manual.onStart();
+            manual.onVisibilityChanged(false);
+            manual.onDismiss();
+            assertTrue(session.lifecycle().isClosed());
+            manual.onStart();
+            manual.onStop();
+            manual.onVisibilityChanged(true);
+        } finally {
+            session.close();
+            controller.pause().stop().destroy();
+        }
+    }
 }

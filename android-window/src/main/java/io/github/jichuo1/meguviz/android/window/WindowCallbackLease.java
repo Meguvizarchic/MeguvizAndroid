@@ -10,29 +10,171 @@ package io.github.jichuo1.meguviz.android.window;
 
 import android.view.Window;
 import io.github.jichuo1.meguviz.android.runtime.core.Registration;
+import java.lang.ref.WeakReference;
 import java.util.Objects;
+import java.util.WeakHashMap;
 import java.util.function.UnaryOperator;
 
 public final class WindowCallbackLease implements AutoCloseable {
+    private static final WeakHashMap<Window, Node> CHAINS = new WeakHashMap<>();
     private final Registration registration;
     private WindowCallbackLease(Registration registration) { this.registration = registration; }
+
     public static WindowCallbackLease install(WindowSession session, UnaryOperator<Window.Callback> wrapper) {
         session.requirePermission(WindowSession.Permission.OWN_WINDOW);
-        Window window = session.window(); Window.Callback previous = window.getCallback();
+        Objects.requireNonNull(wrapper);
+        Window window = session.window();
+        Window.Callback previous = window.getCallback();
+        if (previous == null) throw new IllegalStateException("Window has no callback");
         Window.Callback installed = Objects.requireNonNull(wrapper.apply(previous));
         session.checkOpen();
         if (window.getCallback() != previous) throw new IllegalStateException("Callback changed during wrapper creation");
+        if (installed == previous) {
+            Registration noop = new Registration(session.dispatcher(), () -> { });
+            session.own(noop);
+            return new WindowCallbackLease(noop);
+        }
         window.setCallback(installed);
-        Registration registration = new Registration(session.dispatcher(), () -> {
-            if (window.getCallback() == installed) window.setCallback(previous);
-        });
+        Node node = new Node(installed, previous);
+        synchronized (CHAINS) {
+            pruneCollected(window);
+            node.next = CHAINS.get(window);
+            CHAINS.put(window, node);
+        }
+        Registration registration = new Registration(session.dispatcher(), () -> release(window, node));
         try { session.own(registration); }
         catch (Throwable failure) {
-            try { if (window.getCallback() == installed) window.setCallback(previous); }
+            try { release(window, node); }
             catch (Throwable cleanup) { if (cleanup != failure) failure.addSuppressed(cleanup); }
             throw failure;
         }
         return new WindowCallbackLease(registration);
     }
+
+    private static void release(Window window, Node target) {
+        Window.Callback restore = null;
+        boolean shouldRestore = false;
+        synchronized (CHAINS) {
+            if (target.closed) return;
+            target.closed = true;
+            Window.Callback current = window.getCallback();
+            Window.Callback installed = target.installedCallback();
+            if (current != null && current == installed) {
+                Window.Callback candidate = target.previousCallback();
+                unlink(window, target);
+                while (candidate != null) {
+                    Node closedNode = findClosedByInstalled(window, candidate);
+                    if (closedNode == null) break;
+                    candidate = closedNode.previousCallback();
+                    unlink(window, closedNode);
+                }
+                if (candidate != null) {
+                    restore = candidate;
+                    shouldRestore = true;
+                }
+                pruneCollected(window);
+            } else {
+                pruneIfAllClosedAndDetached(window, current);
+            }
+        }
+        if (shouldRestore) window.setCallback(restore);
+    }
+
+    private static Node findClosedByInstalled(Window window, Window.Callback callback) {
+        Node head = CHAINS.get(window);
+        Node prev = null;
+        for (Node cursor = head; cursor != null; ) {
+            Node next = cursor.next;
+            Window.Callback installed = cursor.installedCallback();
+            if (installed == null) {
+                removeLink(window, prev, cursor, next);
+                cursor = next;
+                continue;
+            }
+            if (cursor.closed && installed == callback) return cursor;
+            prev = cursor;
+            cursor = next;
+        }
+        return null;
+    }
+
+    private static void unlink(Window window, Node node) {
+        Node prev = null;
+        for (Node cursor = CHAINS.get(window); cursor != null; cursor = cursor.next) {
+            if (cursor == node) {
+                removeLink(window, prev, cursor, cursor.next);
+                return;
+            }
+            prev = cursor;
+        }
+    }
+
+    private static void pruneCollected(Window window) {
+        Node prev = null;
+        for (Node cursor = CHAINS.get(window); cursor != null; ) {
+            Node next = cursor.next;
+            if (cursor.installedCallback() == null) {
+                removeLink(window, prev, cursor, next);
+            } else {
+                prev = cursor;
+            }
+            cursor = next;
+        }
+    }
+
+    private static void pruneIfAllClosedAndDetached(Window window, Window.Callback current) {
+        pruneCollected(window);
+        Node head = CHAINS.get(window);
+        if (head == null) return;
+        for (Node cursor = head; cursor != null; cursor = cursor.next) {
+            Window.Callback installed = cursor.installedCallback();
+            if (!cursor.closed || installed == current) return;
+        }
+        CHAINS.remove(window);
+        for (Node cursor = head; cursor != null; ) {
+            Node next = cursor.next;
+            cursor.clear();
+            cursor = next;
+        }
+    }
+
+    private static void removeLink(Window window, Node prev, Node node, Node next) {
+        if (prev == null) {
+            if (next == null) CHAINS.remove(window);
+            else CHAINS.put(window, next);
+        } else {
+            prev.next = next;
+        }
+        node.clear();
+    }
+
     @Override public void close() { registration.close(); }
+
+    private static final class Node {
+        WeakReference<Window.Callback> installed;
+        WeakReference<Window.Callback> previous;
+        boolean closed;
+        Node next;
+
+        Node(Window.Callback installed, Window.Callback previous) {
+            this.installed = new WeakReference<>(installed);
+            this.previous = new WeakReference<>(previous);
+        }
+
+        Window.Callback installedCallback() {
+            WeakReference<Window.Callback> ref = installed;
+            return ref != null ? ref.get() : null;
+        }
+
+        Window.Callback previousCallback() {
+            WeakReference<Window.Callback> ref = previous;
+            return ref != null ? ref.get() : null;
+        }
+
+        void clear() {
+            next = null;
+            installed = null;
+            previous = null;
+        }
+    }
 }

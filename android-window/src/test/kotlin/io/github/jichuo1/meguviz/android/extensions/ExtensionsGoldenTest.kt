@@ -233,6 +233,57 @@ class ExtensionsGoldenTest {
         } finally { controller.pause().stop().destroy() }
     }
 
+    @Test fun primitiveToPxMarginsRtlAndFullVersionPredicatesHold() {
+        val density = context.resources.displayMetrics.density
+        assertEquals((20 * density).toInt(), 20.toPx(context))
+        assertEquals(-2, (-2).toPx(context))
+        assertEquals(12.5f * density, 12.5f.toPx(context), 0f)
+        assertEquals(-1.5f, (-1.5f).toPx(context), 0f)
+        // Double and large Long retain double-precision arithmetic.
+        assertEquals((100_000_000L.toDouble() * 1.5).toLong(), dpToPixels(100_000_000L, 1.5f))
+        assertEquals(1234567.89 * 2.0, dpToPixels(1234567.89, 2f), 0.0)
+
+        // updateMargins(horizontal) clears relative margin flags so RTL layout resolution cannot overwrite it.
+        val rtlParams = FrameLayout.LayoutParams(20, 30)
+        rtlParams.marginStart = 11
+        rtlParams.marginEnd = 22
+        assertTrue(rtlParams.isMarginRelative)
+        rtlParams.updateMargins(horizontal = 6)
+        assertFalse(rtlParams.isMarginRelative)
+        rtlParams.resolveLayoutDirection(View.LAYOUT_DIRECTION_RTL)
+        assertEquals(listOf(6, 0, 6, 0), margins(rtlParams))
+
+        val view = View(context)
+        val viewParams = FrameLayout.LayoutParams(20, 30)
+        viewParams.marginStart = 9
+        viewParams.marginEnd = 15
+        view.layoutParams = viewParams
+        view.updateMargins(horizontal = 5)
+        assertFalse(viewParams.isMarginRelative)
+        viewParams.resolveLayoutDirection(View.LAYOUT_DIRECTION_RTL)
+        assertEquals(listOf(5, 0, 5, 0), margins(viewParams))
+
+        // textColor idempotency for non-stateful colors still replaces stateful ColorStateList.
+        val text = TextView(context)
+        text.textColor = Color.RED
+        text.textColor = Color.RED
+        assertEquals(Color.RED, text.currentTextColor)
+        text.setTextColor(ColorStateList(arrayOf(intArrayOf(android.R.attr.state_enabled), intArrayOf()),
+            intArrayOf(Color.RED, Color.BLUE)))
+        assertTrue(text.textColors.isStateful)
+        text.textColor = Color.RED
+        assertFalse(text.textColors.isStateful)
+
+        assertEquals(32, AndroidVersion.S_V2)
+        assertEquals(35, AndroidVersion.V)
+        assertTrue(AndroidVersion.isAtLeastFull(Build.VERSION.SDK_INT, 0))
+        assertFalse(AndroidVersion.isAtLeastFull(Build.VERSION.SDK_INT + 1, 0))
+        assertFalse(AndroidVersion.isAtLeastFull(Build.VERSION.SDK_INT, 99_999))
+        assertThrows(IllegalArgumentException::class.java) { AndroidVersion.isAtLeastFull(-1, 0) }
+        assertThrows(IllegalArgumentException::class.java) { AndroidVersion.isAtLeastFull(37, -1) }
+        assertThrows(IllegalArgumentException::class.java) { AndroidVersion.isAtLeastFull(37, 100_000) }
+    }
+
     private fun padding(view: View) = listOf(view.paddingLeft, view.paddingTop, view.paddingRight, view.paddingBottom)
     private fun margins(params: ViewGroup.MarginLayoutParams) =
         listOf(params.leftMargin, params.topMargin, params.rightMargin, params.bottomMargin)

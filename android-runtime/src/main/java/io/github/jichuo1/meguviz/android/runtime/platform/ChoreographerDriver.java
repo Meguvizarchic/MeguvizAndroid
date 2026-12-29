@@ -22,6 +22,8 @@ public final class ChoreographerDriver implements FrameDriver {
     private final OwnerDispatcher owner;
     private final Queue queue;
     private Pending pending;
+    /** Recycled callback slot after normal delivery; cancelled/failed requests are never pooled. */
+    private Pending spare;
     public ChoreographerDriver(OwnerDispatcher owner) {
         this.owner = Objects.requireNonNull(owner); owner.checkOwner();
         Choreographer choreographer = Choreographer.getInstance();
@@ -41,7 +43,9 @@ public final class ChoreographerDriver implements FrameDriver {
             if (pending != this) { callback = null; return; }
             pending = null;
             Callback target = callback; callback = null;
-            if (target != null) target.onFrame(frameTimeNanos);
+            if (target == null) return;
+            try { target.onFrame(frameTimeNanos); }
+            finally { if (pending != this && spare == null) spare = this; }
         }
     }
     @Override public boolean request(Callback callback) {
@@ -50,7 +54,13 @@ public final class ChoreographerDriver implements FrameDriver {
             if (pending.callback != callback) throw new IllegalStateException("Driver already owned by another scheduler");
             return true;
         }
-        Pending request = new Pending(callback);
+        Pending request = spare;
+        if (request != null) {
+            spare = null;
+            request.callback = callback;
+        } else {
+            request = new Pending(callback);
+        }
         pending = request;
         try { queue.post(request); }
         catch (RuntimeException | Error failure) {

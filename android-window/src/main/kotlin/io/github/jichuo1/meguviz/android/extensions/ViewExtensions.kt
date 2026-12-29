@@ -14,7 +14,11 @@ import android.widget.TextView
 
 var TextView.textColor: Int
     get() = currentTextColor
-    set(value) { setTextColor(value) }
+    set(value) {
+        val colors = textColors
+        if (colors != null && !colors.isStateful && currentTextColor == value) return
+        setTextColor(value)
+    }
 
 fun TextView.textToString(): String = text?.toString() ?: ""
 
@@ -53,20 +57,56 @@ fun View.updatePadding(horizontal: Int = -1, vertical: Int = -1) {
 
 /** Mutates parameters only; their owner decides when to request layout. */
 fun ViewGroup.MarginLayoutParams.updateMargins(horizontal: Int = -1, vertical: Int = -1) {
-    if (horizontal >= 0) { leftMargin = horizontal; rightMargin = horizontal }
-    if (vertical >= 0) { topMargin = vertical; bottomMargin = vertical }
+    if (horizontal < 0 && vertical < 0) return
+    val nextLeft = if (horizontal >= 0) horizontal else leftMargin
+    val nextTop = if (vertical >= 0) vertical else topMargin
+    val nextRight = if (horizontal >= 0) horizontal else rightMargin
+    val nextBottom = if (vertical >= 0) vertical else bottomMargin
+    if (horizontal >= 0 && isMarginRelative) {
+        marginStart = Int.MIN_VALUE
+        marginEnd = Int.MIN_VALUE
+        setMargins(nextLeft, nextTop, nextRight, nextBottom)
+    } else {
+        leftMargin = nextLeft
+        topMargin = nextTop
+        rightMargin = nextRight
+        bottomMargin = nextBottom
+    }
 }
 
 fun View.updateMargins(horizontal: Int = -1, vertical: Int = -1) {
     if (horizontal < 0 && vertical < 0) return
     val params = layoutParams as? ViewGroup.MarginLayoutParams ?: return
-    params.updateMargins(horizontal, vertical)
+    val nextLeft = if (horizontal >= 0) horizontal else params.leftMargin
+    val nextTop = if (vertical >= 0) vertical else params.topMargin
+    val nextRight = if (horizontal >= 0) horizontal else params.rightMargin
+    val nextBottom = if (vertical >= 0) vertical else params.bottomMargin
+    val clearRelative = horizontal >= 0 && params.isMarginRelative
+    if (!clearRelative && params.leftMargin == nextLeft && params.topMargin == nextTop &&
+        params.rightMargin == nextRight && params.bottomMargin == nextBottom) return
+    if (clearRelative) {
+        params.marginStart = Int.MIN_VALUE
+        params.marginEnd = Int.MIN_VALUE
+        params.setMargins(nextLeft, nextTop, nextRight, nextBottom)
+    } else {
+        params.leftMargin = nextLeft
+        params.topMargin = nextTop
+        params.rightMargin = nextRight
+        params.bottomMargin = nextBottom
+    }
     layoutParams = params
 }
 
 /** Wrong or missing LayoutParams are a no-op, matching the migrated entry. */
 fun View.setMargins(left: Int, top: Int, right: Int, bottom: Int) {
     val params = layoutParams as? ViewGroup.MarginLayoutParams ?: return
+    val clearRelative = params.isMarginRelative
+    if (!clearRelative && params.leftMargin == left && params.topMargin == top &&
+        params.rightMargin == right && params.bottomMargin == bottom) return
+    if (clearRelative) {
+        params.marginStart = Int.MIN_VALUE
+        params.marginEnd = Int.MIN_VALUE
+    }
     params.setMargins(left, top, right, bottom)
     layoutParams = params
 }

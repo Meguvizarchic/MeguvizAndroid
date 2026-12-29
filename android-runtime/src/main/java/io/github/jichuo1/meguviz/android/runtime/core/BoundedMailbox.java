@@ -10,8 +10,6 @@ package io.github.jichuo1.meguviz.android.runtime.core;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.IdentityHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 
@@ -34,14 +32,9 @@ public final class BoundedMailbox implements AutoCloseable {
     /** Drain order of state slots; a slot appears at most once, marked by Slot.queued. */
     private final SlotQueue stateQueue = new SlotQueue();
     /**
-     * Latest state work per slot. The value is the {@link WorkHandle} itself, which carries the
-     * slot/action/release payload; a separate item object per offer would only duplicate the handle.
-     */
-    private final IdentityHashMap<Slot, WorkHandle> latest = new IdentityHashMap<>();
-    /**
      * Pending commands and in-flight work. Both are intrusive FIFOs so cancel/supersede can unlink in
      * O(1) while holding the lock; a handle is in at most one of them, tracked by
-     * {@link WorkHandle#inExtracted}.
+     * {@link WorkHandle#inExtracted}. Latest state handles live intrusively on {@link Slot#latest}.
      */
     private final HandleQueue commands = new HandleQueue();
     private final HandleQueue extracted = new HandleQueue();
@@ -56,6 +49,7 @@ public final class BoundedMailbox implements AutoCloseable {
     private boolean draining;
     private Runnable closeListener;
     private boolean commandTurn = true;
+    private int pendingStates;
     private int pendingCommands;
     private long sequence;
     Runnable afterExtract;
@@ -98,9 +92,9 @@ public final class BoundedMailbox implements AutoCloseable {
         return offerCommand(token, callback, NOOP_RELEASE);
     }
     public Submission offerBatch(WorkToken token, List<Runnable> callbacks, Runnable release) {
-        final List<Runnable> copy = new ArrayList<>(callbacks);
+        final Runnable[] copy = Objects.requireNonNull(callbacks).toArray(new Runnable[0]);
         for (Runnable callback : copy) Objects.requireNonNull(callback);
-        if (copy.isEmpty()) throw new IllegalArgumentException("Empty batch: offer at least one state or command before submitting a batch.");
+        if (copy.length == 0) throw new IllegalArgumentException("Empty batch: offer at least one state or command before submitting a batch.");
         return offerCommand(token, () -> { for (Runnable callback : copy) callback.run(); }, release);
     }
     /** Batch offer without a caller-owned cleanup: same snapshot, order and token checks. */
@@ -159,21 +153,29 @@ public final class BoundedMailbox implements AutoCloseable {
      */
     private Admission admitLocked(Slot slot, WorkToken token, Runnable callback, Runnable release) {
         if (closed || scope.admissionClosed()) return Admission.REJECTED_CLOSED;
-        WorkHandle previous = slot == null ? null : latest.get(slot);
-        if (slot == null ? pendingCommands >= commandCapacity : previous == null && latest.size() >= stateCapacity)
+        WorkHandle previous = slot == null ? null : slot.latest;
+        if (slot == null ? pendingCommands >= commandCapacity : previous == null && pendingStates >= stateCapacity)
             return Admission.REJECTED_CAPACITY;
         WorkHandle replaced = null;
         if (previous != null) replaced = terminateLocked(previous, Outcome.SUPERSEDED, null, false);
         WorkHandle item = new WorkHandle(++sequence, this, slot, token, callback, release);
-        if (slot == null) { commands.addLast(item); pendingCommands++; }
-        else {
+        if (slot == null) {
+            if (paused) {
+                item.outcome = Outcome.INACTIVE;
+                item.mailbox = null; item.action = null; item.token = null;
+                replaced = item;
+            } else {
+                commands.addLast(item);
+                pendingCommands++;
+            }
+        } else {
             // A replacement inherits the queued slot position, so drain order never moves;
             // only a first offer (or one after the previous item left the queue) appends.
             // The flag lives on the slot, not on the terminated previous handle.
-            if (previous == null || !slot.queued) { stateQueue.addLast(slot); slot.queued = true; }
-            latest.put(slot, item);
+            if (!slot.queued) { stateQueue.addLast(slot); slot.queued = true; }
+            slot.latest = item;
+            pendingStates++;
         }
-        if (paused && slot == null) replaced = terminateLocked(item, Outcome.INACTIVE, null, true);
         admittedHandle = item; admittedReplaced = replaced; admittedDispatch = requestSignalLocked();
         return previous == null ? Admission.ACCEPTED : Admission.REPLACED;
     }
@@ -205,6 +207,7 @@ public final class BoundedMailbox implements AutoCloseable {
      * batch and discards the previous results.</p>
      */
     public static final class Offers {
+        private static final int MAX_ARRAY_SIZE = Integer.MAX_VALUE - 8;
         private final BoundedMailbox mailbox;
         private final Thread producer = Thread.currentThread();
         private Slot[] slots;
@@ -216,6 +219,7 @@ public final class BoundedMailbox implements AutoCloseable {
         private WorkHandle[] handles;
         private int size;
         private boolean submitted;
+        private boolean inSubmit;
 
         private Offers(BoundedMailbox mailbox, int capacity) {
             this.mailbox = mailbox;
@@ -255,7 +259,7 @@ public final class BoundedMailbox implements AutoCloseable {
         public int size() { checkProducer(); return size; }
 
         /** Drops the current batch and its results without admitting anything. */
-        public void clear() { checkProducer(); reset(); }
+        public void clear() { checkProducer(); checkNotSubmitting(); reset(); }
 
         /**
          * Admits the staged offers; returns how many were accepted or replaced. A batch is submitted
@@ -264,10 +268,13 @@ public final class BoundedMailbox implements AutoCloseable {
          */
         public int submit() {
             checkProducer();
+            checkNotSubmitting();
             if (submitted) throw new IllegalStateException("Batch already submitted");
             submitted = true;
+            inSubmit = true;
             try { mailbox.admitAll(this); }
             finally {
+                inSubmit = false;
                 // Drop the payload; the handles keep what the mailbox needs.
                 Arrays.fill(slots, 0, size, null); Arrays.fill(tokens, 0, size, null);
                 Arrays.fill(callbacks, 0, size, null); Arrays.fill(releases, 0, size, null);
@@ -292,6 +299,7 @@ public final class BoundedMailbox implements AutoCloseable {
 
         private void stage(boolean state, Slot slot, WorkToken token, Runnable callback, Runnable release) {
             checkProducer();
+            checkNotSubmitting();
             if (submitted) reset();
             if (size == slots.length) grow();
             states[size] = state; slots[size] = slot; tokens[size] = token;
@@ -307,15 +315,27 @@ public final class BoundedMailbox implements AutoCloseable {
         }
 
         private void grow() {
-            int capacity = slots.length * 2;
-            slots = Arrays.copyOf(slots, capacity); states = Arrays.copyOf(states, capacity);
-            tokens = Arrays.copyOf(tokens, capacity); callbacks = Arrays.copyOf(callbacks, capacity);
-            releases = Arrays.copyOf(releases, capacity); admissions = Arrays.copyOf(admissions, capacity);
-            handles = Arrays.copyOf(handles, capacity);
+            int current = slots.length;
+            if (current >= MAX_ARRAY_SIZE) throw new OutOfMemoryError("Offers batch capacity overflow");
+            int capacity = current > (MAX_ARRAY_SIZE >>> 1) ? MAX_ARRAY_SIZE : current << 1;
+            Slot[] nextSlots = Arrays.copyOf(slots, capacity);
+            boolean[] nextStates = Arrays.copyOf(states, capacity);
+            WorkToken[] nextTokens = Arrays.copyOf(tokens, capacity);
+            Runnable[] nextCallbacks = Arrays.copyOf(callbacks, capacity);
+            Runnable[] nextReleases = Arrays.copyOf(releases, capacity);
+            Admission[] nextAdmissions = Arrays.copyOf(admissions, capacity);
+            WorkHandle[] nextHandles = Arrays.copyOf(handles, capacity);
+            slots = nextSlots; states = nextStates; tokens = nextTokens;
+            callbacks = nextCallbacks; releases = nextReleases;
+            admissions = nextAdmissions; handles = nextHandles;
         }
 
         private void checkProducer() {
             if (Thread.currentThread() != producer) throw new IllegalStateException("Offers batch used outside its producer thread");
+        }
+
+        private void checkNotSubmitting() {
+            if (inSubmit) throw new IllegalStateException("Offers batch cannot be mutated during submit");
         }
     }
 
@@ -411,21 +431,25 @@ public final class BoundedMailbox implements AutoCloseable {
         try {
             synchronized (lock) {
                 if (closed || paused) return 0;
+                if (!hasWorkLocked() && afterExtract == null && beforeFinish == null) {
+                    signalPending = false;
+                    return 0;
+                }
                 while (batch.size() < quota && hasWorkLocked()) {
                     WorkHandle item;
                     if (!commands.isEmpty() && (commandTurn || stateQueue.isEmpty())) item = commands.removeFirst();
                     else {
                         Slot slot = stateQueue.removeFirst();
                         slot.queued = false;
-                        item = latest.get(slot);
+                        item = slot.latest;
                     }
                     commandTurn = !commandTurn;
-                    extracted.addLast(item); item.inExtracted = true; batch.add(item);
+                    extracted.addLast(item); batch.add(item);
                 }
             }
             try {
                 if (afterExtract != null) afterExtract.run();
-                for (WorkHandle item : batch) execute(item);
+                for (int i = 0, n = batch.size(); i < n; i++) execute(batch.get(i));
             } finally {
                 if (beforeFinish != null) beforeFinish.run();
                 boolean again;
@@ -449,37 +473,50 @@ public final class BoundedMailbox implements AutoCloseable {
     }
 
     private void execute(WorkHandle item) {
-        Runnable action;
+        Runnable action = null;
         WorkHandle terminated = null;
+        ErrorSink capturedSink = failures.sink();
         synchronized (lock) {
             if (item.outcome != Outcome.PENDING) return;
             if (closed) terminated = terminateLocked(item, Outcome.CLOSED, null, true);
-            else if (!item.token.isCurrent()) terminated = terminateLocked(item, Outcome.STALE, null, true);
+            else if (!scope.isCurrentUnchecked(item.token)) terminated = terminateLocked(item, Outcome.STALE, null, true);
             else if (paused && item.slot != null) {
-                extracted.remove(item); item.inExtracted = false;
-                if (latest.get(item.slot) == item) { stateQueue.addLast(item.slot); item.slot.queued = true; }
+                extracted.remove(item);
+                if (item.slot.latest == item && !item.slot.queued) {
+                    stateQueue.addLast(item.slot);
+                    item.slot.queued = true;
+                }
                 return;
             }
-            else if (paused || !scope.isActive()) terminated = terminateLocked(item, Outcome.INACTIVE, null, true);
+            else if (paused || !scope.isActiveUnchecked()) terminated = terminateLocked(item, Outcome.INACTIVE, null, true);
             else {
-                extracted.remove(item); item.inExtracted = false;
+                extracted.remove(item);
                 if (item.slot == null) pendingCommands--;
-                else if (latest.get(item.slot) == item) latest.remove(item.slot);
+                else if (item.slot.latest == item) { item.slot.latest = null; pendingStates--; }
                 item.outcome = Outcome.RUNNING;
+                action = item.action;
+                item.slot = null; item.action = null; item.token = null;
             }
-            action = item.action;
         }
         if (terminated != null) {
             Throwable failure = release(terminated);
-            if (failure != null) failClosed(failure);
+            if (failure != null) failClosed(failure, capturedSink);
             return;
         }
+        // Once RUNNING and detached from all queues, only the owner thread mutates item;
+        // cancel() sees RUNNING and returns ALREADY_RUNNING without modifying item.
         Throwable failure = null;
         try { action.run(); } catch (Throwable error) { failure = error; }
-        synchronized (lock) { terminated = terminateLocked(item, failure == null ? Outcome.COMPLETED : Outcome.FAILED, failure, true); }
-        Throwable releaseFailure = release(terminated);
-        failure = Failures.combine(failure, releaseFailure);
-        if (failure != null) failClosed(failure);
+        Runnable rel = item.release;
+        item.release = null;
+        if (rel != null && rel != NOOP_RELEASE) {
+            try { rel.run(); }
+            catch (Throwable releaseFailure) { failure = Failures.combine(failure, releaseFailure); }
+        }
+        item.failure = failure;
+        item.outcome = failure == null ? Outcome.COMPLETED : Outcome.FAILED;
+        item.mailbox = null;
+        if (failure != null) failClosed(failure, capturedSink);
     }
 
     /**
@@ -492,21 +529,47 @@ public final class BoundedMailbox implements AutoCloseable {
         if (previous != Outcome.PENDING && previous != Outcome.RUNNING) return null;
         if (previous == Outcome.PENDING) {
             // Unlink from the queue the item actually occupies; every unlink is O(1), so a producer
-            // thread never scans a queue while holding the lock. A state item is queued exactly when
-            // slot.queued is set, and a command is in extracted exactly when inExtracted is set.
-            if (item.inExtracted) extracted.remove(item);
-            else if (item.slot == null) { commands.remove(item); pendingCommands--; }
-            else if (removeStatePosition && item.slot.queued && latest.get(item.slot) == item) {
-                stateQueue.remove(item.slot);
-                item.slot.queued = false;
+            // thread never scans a queue while holding the lock. A command is always in either
+            // commands or extracted and counts toward pendingCommands until it starts RUNNING.
+            // A state item is in stateQueue when slot.queued is set, or in extracted otherwise.
+            Slot slot = item.slot;
+            if (slot == null) {
+                unlinkCommand(item);
+                pendingCommands--;
+            } else {
+                if (slot.queued) {
+                    if (removeStatePosition && slot.latest == item) {
+                        stateQueue.remove(slot);
+                        slot.queued = false;
+                    }
+                } else {
+                    extracted.remove(item);
+                }
+                if (slot.latest == item) {
+                    slot.latest = null;
+                    pendingStates--;
+                }
             }
-            if (item.slot != null && latest.get(item.slot) == item) latest.remove(item.slot);
         }
-        item.outcome = result; item.failure = failure;
+        item.failure = failure;
+        item.outcome = result;
         // Detach from the mailbox and drop the payload; release stays until release(handle) runs it.
         item.mailbox = null; item.slot = null; item.action = null; item.token = null;
-        item.inExtracted = false;
         return item;
+    }
+
+    /** Unlinks a PENDING command from whichever intrusive FIFO (commands or extracted) holds it. */
+    private void unlinkCommand(WorkHandle node) {
+        WorkHandle prev = node.previousLink;
+        WorkHandle next = node.nextLink;
+        if (prev != null) prev.nextLink = next;
+        else if (commands.head == node) commands.head = next;
+        else if (extracted.head == node) extracted.head = next;
+        if (next != null) next.previousLink = prev;
+        else if (commands.tail == node) commands.tail = prev;
+        else if (extracted.tail == node) extracted.tail = prev;
+        node.previousLink = null;
+        node.nextLink = null;
     }
 
     /** Test-only seam invoked between the idle decision and the wake cancellation. */
@@ -516,7 +579,7 @@ public final class BoundedMailbox implements AutoCloseable {
         if (handle == null) return null;
         Runnable callback = handle.release;
         handle.release = null;
-        if (callback == null) return null;
+        if (callback == null || callback == NOOP_RELEASE) return null;
         try { callback.run(); return null; }
         catch (Throwable failure) {
             handle.failure = Failures.combine(handle.failure, failure); handle.outcome = Outcome.FAILED;
@@ -526,67 +589,101 @@ public final class BoundedMailbox implements AutoCloseable {
 
     private Cancellation cancel(WorkHandle item) {
         WorkHandle terminated;
+        boolean cancelFrame = false;
+        boolean needsIdleWake = false;
         synchronized (lock) {
             if (item.outcome == Outcome.RUNNING) return Cancellation.ALREADY_RUNNING;
             if (item.outcome != Outcome.PENDING) return Cancellation.ALREADY_TERMINAL;
             terminated = terminateLocked(item, Outcome.CANCELLED, null, true);
+            if (terminated != null && terminated.release == NOOP_RELEASE && idleWakeProbe == null) {
+                terminated.release = null;
+                terminated = null;
+                if (!hasWorkLocked() && extracted.isEmpty()) {
+                    signalPending = false;
+                    cancelFrame = owner.isOwnerThread();
+                }
+            } else {
+                needsIdleWake = true;
+            }
         }
-        Throwable failure = release(terminated);
-        if (failure != null) failClosed(failure);
-        cancelIdleWake();
+        if (terminated != null) {
+            Throwable failure = release(terminated);
+            if (failure != null) failClosed(failure);
+        }
+        if (needsIdleWake) cancelIdleWake();
+        else if (cancelFrame) channel.cancelPending();
         return Cancellation.CANCELLED;
     }
 
     private void cancelIdleWake() {
+        boolean ownerThread = owner.isOwnerThread();
+        boolean idle;
         synchronized (lock) {
             if (hasWorkLocked() || !extracted.isEmpty()) return;
             // Clearing the flag is enough: the shared Signal instance may already have been
             // re-armed by a concurrent producer, and removing it by identity would delete that
             // new wakeup and stall the mailbox permanently. A stale run exits on the flag.
             signalPending = false;
+            idle = ownerThread;
         }
         // Test seam: runs after the idle decision and before any further action, so a test can
         // deterministically interleave a producer re-arming the shared wakeup here.
         Runnable probe = idleWakeProbe;
-        if (probe != null) probe.run();
-        // Re-check: a producer that re-armed the wakeup (or an inline dispatcher that already ran
-        // it) may have requested a frame; cancelling here would drop that fresh request.
-        boolean idle;
-        synchronized (lock) { idle = !signalPending && !hasWorkLocked() && extracted.isEmpty(); }
-        if (idle && owner.isOwnerThread()) channel.cancelPending();
+        if (probe != null) {
+            probe.run();
+            // Re-check: a producer that re-armed the wakeup (or an inline dispatcher that already ran
+            // it) may have requested a frame; cancelling here would drop that fresh request.
+            if (ownerThread) {
+                synchronized (lock) { idle = !signalPending && !hasWorkLocked() && extracted.isEmpty(); }
+            }
+        }
+        if (idle) channel.cancelPending();
     }
 
     public void setPaused(boolean value) {
         owner.checkOwner();
         Signal wake = null;
         Signal dispatch = null;
-        List<WorkHandle> cancelled = new ArrayList<>();
+        List<WorkHandle> cancelled = null;
         synchronized (lock) {
-            if (closed) return;
-            if (paused == value) return;
+            if (closed || paused == value) return;
             paused = value;
             if (paused) {
                 wake = signalPending ? signal : null;
                 signalPending = false;
-                for (WorkHandle item = commands.head; item != null; ) {
-                    WorkHandle next = item.nextLink;
-                    cancelled.add(terminateLocked(item, Outcome.INACTIVE, null, true));
-                    item = next;
+                while (commands.head != null) {
+                    WorkHandle terminal = terminateLocked(commands.head, Outcome.INACTIVE, null, true);
+                    if (terminal != null) {
+                        if (cancelled == null) cancelled = new ArrayList<>();
+                        cancelled.add(terminal);
+                    }
                 }
                 for (WorkHandle item = extracted.head; item != null; ) {
                     WorkHandle next = item.nextLink;
-                    if (item.slot == null) cancelled.add(terminateLocked(item, Outcome.INACTIVE, null, true));
+                    if (item.slot == null) {
+                        WorkHandle terminal = terminateLocked(item, Outcome.INACTIVE, null, true);
+                        if (terminal != null) {
+                            if (cancelled == null) cancelled = new ArrayList<>();
+                            cancelled.add(terminal);
+                        }
+                    }
                     item = next;
                 }
             } else dispatch = requestSignalLocked();
         }
-        if (paused) { if (wake != null) owner.remove(wake); channel.cancelPending(); }
-        Throwable failure = releaseAll(cancelled);
+        Throwable failure = null;
+        if (paused) {
+            if (wake != null) {
+                try { owner.remove(wake); } catch (Throwable error) { failure = Failures.combine(failure, error); }
+            }
+            try { channel.cancelPending(); } catch (Throwable error) { failure = Failures.combine(failure, error); }
+        }
+        failure = Failures.combine(failure, releaseAll(cancelled));
         if (failure != null) failClosed(failure);
-        post(dispatch);
+        else post(dispatch);
     }
 
-    public int pendingStateCount() { synchronized (lock) { return latest.size(); } }
+    public int pendingStateCount() { synchronized (lock) { return pendingStates; } }
     public int pendingCommandCount() { synchronized (lock) { return pendingCommands; } }
     public boolean isClosed() { synchronized (lock) { return closed; } }
     public Throwable lastFailure() { return failures.last(); }
@@ -600,9 +697,10 @@ public final class BoundedMailbox implements AutoCloseable {
     }
 
     private Throwable releaseAll(List<WorkHandle> terminals) {
+        if (terminals == null) return null;
         Throwable first = null;
-        for (WorkHandle terminal : terminals) {
-            Throwable failure = release(terminal);
+        for (int i = 0, n = terminals.size(); i < n; i++) {
+            Throwable failure = release(terminals.get(i));
             if (failure != null) {
                 first = Failures.combine(first, failure);
             }
@@ -611,7 +709,12 @@ public final class BoundedMailbox implements AutoCloseable {
     }
 
     private void failClosed(Throwable failure) {
+        failClosed(failure, null);
+    }
+
+    private void failClosed(Throwable failure, ErrorSink fallbackSink) {
         ErrorSink sink = failures.sink();
+        if (sink == null) sink = fallbackSink;
         terminateAll(Outcome.FAILED, failure);
         failures.reportTo(sink, failure);
     }
@@ -619,23 +722,43 @@ public final class BoundedMailbox implements AutoCloseable {
     private void terminateAll(Outcome outcome, Throwable reason) {
         ErrorSink sink = failures.sink();
         Signal wake;
-        List<WorkHandle> terminals = new ArrayList<>();
+        List<WorkHandle> terminals = null;
         synchronized (lock) {
             wake = signalPending ? signal : null; signalPending = false;
             closed = true;
-            // Preserve the deterministic drain order for the release callbacks instead of the
-            // IdentityHashMap iteration order of latest.values().
-            LinkedHashSet<WorkHandle> all = new LinkedHashSet<>();
-            for (Slot slot = stateQueue.head; slot != null; slot = slot.nextLink) {
-                WorkHandle queued = latest.get(slot);
-                if (queued != null) all.add(queued);
+            // Preserve the deterministic drain order (stateQueue -> commands -> extracted).
+            // All three intrusive queues are mutually disjoint, so no deduplicating set is needed.
+            while (stateQueue.head != null) {
+                Slot slot = stateQueue.removeFirst();
+                slot.queued = false;
+                WorkHandle queued = slot.latest;
+                if (queued != null) {
+                    // Detach state directly without touching extracted (the handle came from stateQueue).
+                    slot.latest = null;
+                    pendingStates--;
+                    queued.failure = reason;
+                    queued.outcome = outcome;
+                    queued.mailbox = null; queued.slot = null; queued.action = null; queued.token = null;
+                    if (terminals == null) terminals = new ArrayList<>();
+                    terminals.add(queued);
+                }
             }
-            for (WorkHandle item = commands.head; item != null; item = item.nextLink) all.add(item);
-            for (WorkHandle item = extracted.head; item != null; item = item.nextLink) all.add(item);
-            // Per-item unlink is O(1), so termination leaves every queue empty before the bulk clear.
-            for (WorkHandle item : all) terminals.add(terminateLocked(item, outcome, reason, true));
-            for (Slot slot = stateQueue.head; slot != null; slot = slot.nextLink) slot.queued = false;
-            stateQueue.clear(); latest.clear(); commands.clear(); extracted.clear(); pendingCommands = 0;
+            while (commands.head != null) {
+                WorkHandle terminal = terminateLocked(commands.head, outcome, reason, true);
+                if (terminal != null) {
+                    if (terminals == null) terminals = new ArrayList<>();
+                    terminals.add(terminal);
+                }
+            }
+            while (extracted.head != null) {
+                WorkHandle terminal = terminateLocked(extracted.head, outcome, reason, true);
+                if (terminal != null) {
+                    if (terminals == null) terminals = new ArrayList<>();
+                    terminals.add(terminal);
+                }
+            }
+            pendingStates = 0;
+            pendingCommands = 0;
         }
         Throwable cleanup = null;
         try { if (wake != null) owner.remove(wake); } catch (Throwable failure) { cleanup = failure; }
@@ -688,6 +811,8 @@ public final class BoundedMailbox implements AutoCloseable {
 
     public static final class Slot {
         private final Object mailboxIdentity;
+        /** Latest pending or extracted state handle for this slot; guarded by the mailbox lock. */
+        WorkHandle latest;
         /** True while this slot occupies a position in the state drain queue; drain order marker. */
         boolean queued;
         /** Intrusive stateQueue links; membership is tracked by {@link #queued}. */
@@ -721,8 +846,6 @@ public final class BoundedMailbox implements AutoCloseable {
         /** Intrusive FIFO links; a handle is in at most one of commands/extracted. */
         private WorkHandle previousLink;
         private WorkHandle nextLink;
-        /** True while this handle occupies a position in the extracted queue. */
-        private boolean inExtracted;
         private WorkHandle(long sequence, BoundedMailbox mailbox, Slot slot, WorkToken token,
                           Runnable action, Runnable release) {
             this.sequence = sequence; this.mailbox = mailbox;

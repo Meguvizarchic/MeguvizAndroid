@@ -11,7 +11,9 @@ from pathlib import Path
 import argparse
 import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -23,7 +25,37 @@ sys.path.insert(0,str(ROOT/'scripts'))
 import verification as v
 
 PACKAGE='io.github.jichuo1.meguviz.p2budgetpolicy'
-ADB=Path.home()/'AppData/Local/Android/Sdk/platform-tools/adb.exe'
+
+
+def find_adb() -> Path:
+    exe = 'adb.exe' if os.name == 'nt' else 'adb'
+    candidates: list[Path] = []
+    for env_key in ('ANDROID_HOME', 'ANDROID_SDK_ROOT'):
+        sdk = os.environ.get(env_key, '').strip()
+        if sdk:
+            candidates.append(Path(sdk) / 'platform-tools' / exe)
+    local_props = ROOT / 'local.properties'
+    if local_props.is_file():
+        for line in local_props.read_text(encoding='utf-8', errors='replace').splitlines():
+            if line.startswith('sdk.dir='):
+                raw = line[len('sdk.dir='):].strip().replace('\\:', ':').replace('\\\\', '\\')
+                if raw:
+                    candidates.append(Path(raw) / 'platform-tools' / exe)
+    which = shutil.which(exe) or shutil.which('adb')
+    if which:
+        candidates.append(Path(which))
+    if os.name == 'nt':
+        candidates.append(Path.home() / 'AppData/Local/Android/Sdk/platform-tools/adb.exe')
+    else:
+        candidates.append(Path.home() / 'Android/Sdk/platform-tools/adb')
+        candidates.append(Path.home() / 'Library/Android/sdk/platform-tools/adb')
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[-1]
+
+
+ADB = find_adb()
 
 
 def digest(path): return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -33,7 +65,10 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--serial',required=True);parser.add_argument('--avd',required=True)
     parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--adb',type=Path,default=None,help='Optional explicit adb binary path')
     args=parser.parse_args()
+    adb_bin = args.adb if args.adb is not None else find_adb()
+    if not adb_bin.is_file(): raise SystemExit(f'adb executable not found: {adb_bin}')
     if not re.fullmatch(r'emulator-\d+',args.serial): raise SystemExit('Only a named emulator is supported')
     output=args.output.resolve();allowed=(HERE/'results').resolve()
     if not output.is_relative_to(allowed) or output==allowed or output.exists():
@@ -44,7 +79,7 @@ def main():
     if v.sha(app)!=build['app_apk']['sha256'] or v.sha(test)!=build['test_apk']['sha256']:
         raise SystemExit('Probe APK differs from build receipt')
     def adb(*parts,required=True,binary=False):
-        result=subprocess.run([str(ADB),'-s',args.serial,*map(str,parts)],capture_output=True,timeout=150)
+        result=subprocess.run([str(adb_bin),'-s',args.serial,*map(str,parts)],capture_output=True,timeout=150)
         if required and result.returncode: raise RuntimeError(result.stderr.decode('utf-8','replace'))
         return result.stdout if binary else result.stdout.decode('utf-8','replace').strip()
     if adb('get-state')!='device' or args.avd not in adb('emu','avd','name').splitlines():

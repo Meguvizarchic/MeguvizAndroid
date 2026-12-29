@@ -24,6 +24,7 @@ public final class ResourceSnapshot {
         this.displayId = displayId; this.configuration = Objects.requireNonNull(configuration);
     }
     @Override public boolean equals(Object other) {
+        if (this == other) return true;
         if (!(other instanceof ResourceSnapshot)) return false;
         ResourceSnapshot s = (ResourceSnapshot) other;
         return densityDpi == s.densityDpi && Float.compare(fontScale, s.fontScale) == 0
@@ -32,7 +33,16 @@ public final class ResourceSnapshot {
                 && locales.equals(s.locales) && configuration.equals(s.configuration);
     }
     @Override public int hashCode() {
-        return Objects.hash(densityDpi, fontScale, locales, layoutDirection, uiMode,
-                widthDp, heightDp, displayId, configuration);
+        int h = 1;
+        h = 31 * h + densityDpi;
+        h = 31 * h + Float.hashCode(fontScale);
+        h = 31 * h + locales.hashCode();
+        h = 31 * h + layoutDirection;
+        h = 31 * h + uiMode;
+        h = 31 * h + widthDp;
+        h = 31 * h + heightDp;
+        h = 31 * h + displayId;
+        h = 31 * h + configuration.hashCode();
+        return h;
     }
 }

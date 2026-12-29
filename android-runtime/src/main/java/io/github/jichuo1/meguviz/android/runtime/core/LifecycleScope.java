@@ -8,10 +8,9 @@
 
 package io.github.jichuo1.meguviz.android.runtime.core;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 /** Owner-thread state with a thread-safe admission barrier for close requests. */
 public final class LifecycleScope implements AutoCloseable {
@@ -21,14 +20,21 @@ public final class LifecycleScope implements AutoCloseable {
     public enum State { CREATED, SUSPENDED, ACTIVE, CLOSED }
     public enum CommitResult { COMPLETED, STALE, INACTIVE, FAILED }
 
+    private static final ActiveObserver[] EMPTY_ACTIVE_OBSERVERS = new ActiveObserver[0];
+
     private final OwnerDispatcher owner;
     private final Failures failures;
     private final EpochDomain attach;
     private final EpochDomain binding;
     private final AtomicBoolean admissionClosed = new AtomicBoolean();
-    private final List<Registration> registrations = new ArrayList<>();
     private final CloseRequest closeRequest = new CloseRequest();
     private final Runnable closeCallback = this::close;
+    private Registration registrationsHead;
+    private Registration registrationsTail;
+    private int registrationCount;
+    private ActiveObserver[] activeObservers = EMPTY_ACTIVE_OBSERVERS;
+    private long activeTransitionSequence;
+    private Runnable closeListener;
     private boolean attached;
     private boolean started;
     private boolean visible = true;
@@ -47,12 +53,15 @@ public final class LifecycleScope implements AutoCloseable {
     public boolean isClosed() { owner.checkOwner(); return closed; }
     public boolean isActive() {
         owner.checkOwner();
+        return isActiveUnchecked();
+    }
+    boolean isActiveUnchecked() {
         return !admissionClosed.get() && !closed && attached && started && visible;
     }
     public State state() {
         owner.checkOwner();
         if (closed) return State.CLOSED;
-        return isActive() ? State.ACTIVE : touched ? State.SUSPENDED : State.CREATED;
+        return isActiveUnchecked() ? State.ACTIVE : touched ? State.SUSPENDED : State.CREATED;
     }
     private void requireOpen() {
         owner.checkOwner();
@@ -60,66 +69,190 @@ public final class LifecycleScope implements AutoCloseable {
     }
     public void setAttached(boolean value) {
         requireOpen(); touched = true;
-        if (attached != value) { attached = value; attach.invalidate(); }
+        if (attached == value) return;
+        boolean wasActive = isActiveUnchecked();
+        attached = value;
+        attach.invalidate();
+        boolean nowActive = isActiveUnchecked();
+        if (wasActive != nowActive) notifyActiveChanged(nowActive);
     }
-    public void setStarted(boolean value) { requireOpen(); touched = true; started = value; }
-    public void setVisible(boolean value) { requireOpen(); touched = true; visible = value; }
+    public void setStarted(boolean value) {
+        requireOpen(); touched = true;
+        if (started == value) return;
+        boolean wasActive = isActiveUnchecked();
+        started = value;
+        boolean nowActive = isActiveUnchecked();
+        if (wasActive != nowActive) notifyActiveChanged(nowActive);
+    }
+    public void setVisible(boolean value) {
+        requireOpen(); touched = true;
+        if (visible == value) return;
+        boolean wasActive = isActiveUnchecked();
+        visible = value;
+        boolean nowActive = isActiveUnchecked();
+        if (wasActive != nowActive) notifyActiveChanged(nowActive);
+    }
     public void rebind() { requireOpen(); binding.invalidate(); }
     public BindingLease lease(int dependencies, EpochDomain... extraDomains) {
         requireOpen();
         if ((dependencies & ~ALL) != 0) throw new IllegalArgumentException("Unknown dependencies");
         return new BindingLease(this, dependencies, extraDomains);
     }
-    EpochDomain.Stamp attachStamp() { return attach.stamp(); }
-    EpochDomain.Stamp bindingStamp() { return binding.stamp(); }
+    EpochDomain.Stamp attachStamp() { return attach.stampUnchecked(); }
+    EpochDomain.Stamp bindingStamp() { return binding.stampUnchecked(); }
 
     public boolean isCurrent(WorkToken token) {
         owner.checkOwner();
-        if (token == null || token.scope != this || admissionClosed.get() || closed || token.lease.isClosed()) return false;
-        if ((token.dependencies & ATTACH) != 0 && !attach.matches(token.attach)) return false;
-        if ((token.dependencies & BINDING) != 0 && !binding.matches(token.binding)) return false;
+        return isCurrentUnchecked(token);
+    }
+
+    boolean isCurrentUnchecked(WorkToken token) {
+        if (token == null || token.scope != this || admissionClosed.get() || closed || token.lease.closedUnchecked()) return false;
+        if ((token.dependencies & ATTACH) != 0 && !attach.matchesUnchecked(token.attach)) return false;
+        if ((token.dependencies & BINDING) != 0 && !binding.matchesUnchecked(token.binding)) return false;
         for (int i = 0; i < token.extraDomains.length; i++) {
             if (!token.extraDomains[i].matches(token.extraStamps[i])) return false;
         }
         return true;
     }
 
+    boolean canCommit(WorkToken token) {
+        owner.checkOwner();
+        return isActiveUnchecked() && isCurrentUnchecked(token);
+    }
+
     public CommitResult commit(WorkToken token, Runnable callback) {
         owner.checkOwner(); Objects.requireNonNull(callback);
-        if (!isCurrent(token)) return CommitResult.STALE;
-        if (!isActive()) return CommitResult.INACTIVE;
+        if (!isCurrentUnchecked(token)) return CommitResult.STALE;
+        if (!isActiveUnchecked()) return CommitResult.INACTIVE;
+        ErrorSink sink = failures.sink();
         try { callback.run(); return CommitResult.COMPLETED; }
         catch (Throwable failure) {
-            ErrorSink sink = failures.sink();
-            try { close(); } finally { failures.reportTo(sink, failure); }
+            Throwable closeFailure = null;
+            try { close(); }
+            catch (Throwable error) { closeFailure = error; }
+            failures.reportTo(sink, Failures.combine(failure, closeFailure));
             return CommitResult.FAILED;
         }
     }
 
     public Registration own(Registration registration) {
         requireOpen(); Objects.requireNonNull(registration);
-        registration.ownedBy(() -> registrations.remove(registration));
-        registrations.add(registration); return registration;
+        registration.ownedBy(this);
+        registration.previousLink = registrationsTail;
+        registration.nextLink = null;
+        if (registrationsTail == null) registrationsHead = registration;
+        else registrationsTail.nextLink = registration;
+        registrationsTail = registration;
+        registrationCount++;
+        return registration;
     }
+
+    void unlink(Registration registration) {
+        if (!registration.isOwnedBy(this)) return;
+        if (registration.previousLink == null) registrationsHead = registration.nextLink;
+        else registration.previousLink.nextLink = registration.nextLink;
+        if (registration.nextLink == null) registrationsTail = registration.previousLink;
+        else registration.nextLink.previousLink = registration.previousLink;
+        registration.detachFromOwner();
+        registrationCount--;
+    }
+
     public void release(Registration registration) {
-        owner.checkOwner(); registrations.remove(registration); registration.close();
+        owner.checkOwner();
+        Objects.requireNonNull(registration);
+        if (registration.isOwnedBy(this)) unlink(registration);
+        registration.close();
     }
-    public int registrationCount() { owner.checkOwner(); return registrations.size(); }
+
+    /**
+     * Observes transitions of {@link #isActive()} caused by {@link #setAttached}, {@link #setStarted},
+     * or {@link #setVisible}. Callbacks run synchronously on the owner thread only when the active
+     * state actually flips, never on registration and never during or after {@link #close()}. The
+     * returned {@link Registration} is unowned so callers may close it directly or hand it to
+     * {@link #own(Registration)}; closing this scope also detaches every observer.
+     */
+    public Registration observeActive(Consumer<Boolean> observer) {
+        requireOpen();
+        Objects.requireNonNull(observer);
+        ActiveObserver entry = new ActiveObserver(observer);
+        ActiveObserver[] current = activeObservers;
+        ActiveObserver[] next = new ActiveObserver[current.length + 1];
+        System.arraycopy(current, 0, next, 0, current.length);
+        next[current.length] = entry;
+        activeObservers = next;
+        return new Registration(owner, () -> removeActiveObserver(entry));
+    }
+
+    private void removeActiveObserver(ActiveObserver entry) {
+        entry.callback = null;
+        ActiveObserver[] current = activeObservers;
+        int len = current.length;
+        int index = -1;
+        for (int i = 0; i < len; i++) {
+            if (current[i] == entry) { index = i; break; }
+        }
+        if (index < 0) return;
+        if (len == 1) {
+            activeObservers = EMPTY_ACTIVE_OBSERVERS;
+            return;
+        }
+        ActiveObserver[] next = new ActiveObserver[len - 1];
+        if (index > 0) System.arraycopy(current, 0, next, 0, index);
+        if (index < len - 1) System.arraycopy(current, index + 1, next, index, len - 1 - index);
+        activeObservers = next;
+    }
+
+    private void notifyActiveChanged(boolean active) {
+        long sequence = ++activeTransitionSequence;
+        ActiveObserver[] snapshot = activeObservers;
+        if (snapshot.length == 0) return;
+        Boolean boxed = active;
+        for (int i = 0; i < snapshot.length; i++) {
+            if (closed || admissionClosed.get() || activeTransitionSequence != sequence) return;
+            Consumer<Boolean> callback = snapshot[i].callback;
+            if (callback == null) continue;
+            ErrorSink sink = failures.sink();
+            try { callback.accept(boxed); }
+            catch (Throwable failure) {
+                Throwable closeFailure = null;
+                try { close(); }
+                catch (Throwable error) { closeFailure = error; }
+                failures.reportTo(sink, Failures.combine(failure, closeFailure));
+                return;
+            }
+        }
+    }
+
+    /**
+     * Registers a single owner-level teardown hook that runs during {@link #close()} after all
+     * owned {@link Registration} instances have closed, so child registrations still see live
+     * owner resources while cleaning up.
+     */
+    public void onClose(Runnable listener) {
+        requireOpen();
+        if (closeListener != null) throw new IllegalStateException("Scope already has a close owner");
+        closeListener = Objects.requireNonNull(listener);
+    }
+
+    public int registrationCount() { owner.checkOwner(); return registrationCount; }
     public Throwable lastFailure() { return failures.last(); }
 
     public CloseRequest requestClose() {
+        closeRequest.accepted = true;
         if (admissionClosed.compareAndSet(false, true)) {
-            closeRequest.accepted = true;
             if (owner.isOwnerThread()) close();
             else {
                 boolean posted;
                 try { posted = owner.post(closeCallback); }
                 catch (Throwable failure) {
-                    closeRequest.failure = failure;
+                    closeRequest.recordPostFailure(failure);
                     Failures.rethrowFatal(failure);
                     return closeRequest;
                 }
-                if (!posted) closeRequest.failure = new IllegalStateException("Owner dispatcher rejected close; owner must close explicitly");
+                if (!posted) {
+                    closeRequest.recordPostFailure(new IllegalStateException("Owner dispatcher rejected close; owner must close explicitly"));
+                }
             }
         }
         return closeRequest;
@@ -132,30 +265,52 @@ public final class LifecycleScope implements AutoCloseable {
         if (closed) return;
         closed = true;
         attach.close(); binding.close();
-        List<Registration> releasing = new ArrayList<>(registrations);
-        registrations.clear();
+        ActiveObserver[] clearing = activeObservers;
+        activeObservers = EMPTY_ACTIVE_OBSERVERS;
+        for (int i = 0; i < clearing.length; i++) clearing[i].callback = null;
+        Runnable ownerClose = closeListener;
+        closeListener = null;
         Throwable first = null;
         ErrorSink sink = failures.sink();
         try {
             try { owner.remove(closeCallback); } catch (Throwable failure) { first = failure; }
-            for (Registration registration : releasing) {
+            while (registrationsHead != null) {
+                Registration registration = registrationsHead;
+                unlink(registration);
                 try { registration.close(); }
                 catch (Throwable failure) {
                     first = Failures.combine(first, failure);
                 }
             }
+            if (ownerClose != null) {
+                try { ownerClose.run(); }
+                catch (Throwable failure) {
+                    first = Failures.combine(first, failure);
+                }
+            }
         } finally {
-            closeRequest.failure = first;
-            closeRequest.completed = true;
+            closeRequest.complete(first);
             failures.clearSink();
         }
         if (first != null) failures.reportTo(sink, first);
+    }
+
+    private static final class ActiveObserver {
+        Consumer<Boolean> callback;
+        ActiveObserver(Consumer<Boolean> callback) { this.callback = callback; }
     }
 
     public static final class CloseRequest {
         private volatile boolean accepted;
         private volatile boolean completed;
         private volatile Throwable failure;
+        synchronized void recordPostFailure(Throwable error) {
+            if (!completed) failure = error;
+        }
+        synchronized void complete(Throwable error) {
+            failure = error;
+            completed = true;
+        }
         public boolean accepted() { return accepted; }
         public boolean completed() { return completed; }
         public Throwable failure() { return failure; }

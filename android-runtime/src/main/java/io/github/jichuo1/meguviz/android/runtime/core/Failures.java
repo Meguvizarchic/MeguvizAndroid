@@ -24,8 +24,8 @@ final class Failures {
         last = failure;
         try { if (receiver != null) receiver.onError(failure); }
         catch (Throwable secondary) {
-            if (secondary != failure && failure.getSuppressed().length < 8) failure.addSuppressed(secondary);
-            rethrowFatal(secondary);
+            failure = combine(failure, secondary);
+            last = failure;
         }
         rethrowFatal(failure);
     }
@@ -47,6 +47,7 @@ final class Failures {
         return failure instanceof VirtualMachineError || failure instanceof ThreadDeath || failure instanceof LinkageError;
     }
     static void rethrowFatal(Throwable failure) {
+        if (failure == null) return;
         if (failure instanceof VirtualMachineError) throw (VirtualMachineError) failure;
         if (failure instanceof ThreadDeath) throw (ThreadDeath) failure;
         if (failure instanceof LinkageError) throw (LinkageError) failure;

@@ -30,7 +30,8 @@ public final class ViewScope implements AutoCloseable {
     private final View.OnAttachStateChangeListener attachment = new View.OnAttachStateChangeListener() {
         @Override public void onViewAttachedToWindow(View target) {
             if (!lifecycle.admissionClosed() && parentAdmissionOpen()) {
-                resources.refreshConfiguration(); lifecycle.setAttached(true); refreshOwner();
+                if (ownsResources) resources.refreshConfiguration();
+                lifecycle.setAttached(true); refreshOwner();
             }
         }
         @Override public void onViewDetachedFromWindow(View target) {
@@ -42,14 +43,32 @@ public final class ViewScope implements AutoCloseable {
         errors = session.errors(); lifecycle = new LifecycleScope(owner, errors);
         ownsResources = !session.sharesResources(view.getContext(), namespace);
         resources = ownsResources ? new ResourceScope(owner, view.getContext(), namespace, 128) : session.resources();
-        lifecycle.own(new Registration(owner, this::releaseOwned));
-        view.addOnAttachStateChangeListener(attachment);
-        lifecycle.setAttached(view.isAttachedToWindow()); refreshOwner();
+        boolean attachedListener = false;
+        try {
+            lifecycle.onClose(this::releaseOwned);
+            view.addOnAttachStateChangeListener(attachment);
+            attachedListener = true;
+            lifecycle.setAttached(view.isAttachedToWindow()); refreshOwner();
+        } catch (Throwable failure) {
+            if (attachedListener) {
+                try { view.removeOnAttachStateChangeListener(attachment); }
+                catch (Throwable cleanup) { failure = Cleanup.combine(failure, cleanup); }
+            }
+            if (ownsResources) {
+                try { resources.close(); }
+                catch (Throwable cleanup) { failure = Cleanup.combine(failure, cleanup); }
+            }
+            Cleanup.rethrowFatal(failure);
+            if (failure instanceof Error) throw (Error) failure;
+            if (failure instanceof RuntimeException) throw (RuntimeException) failure;
+            throw new IllegalStateException("View scope open failed", failure);
+        }
     }
     public WindowSession session() { checkOpen(); return session; }
     public OwnerDispatcher dispatcher() { return owner; }
     public LifecycleScope lifecycle() { return lifecycle; }
     public ResourceScope resources() { checkOpen(); return resources; }
+    ErrorSink errors() { return errors; }
     void refreshResources() { if (ownsResources && !lifecycle.admissionClosed()) resources.refreshConfiguration(); }
     public View view() { checkOpen(); return view; }
     View viewOrNull() { return view; }
@@ -63,10 +82,25 @@ public final class ViewScope implements AutoCloseable {
         if (lifecycle.admissionClosed()) return;
         lifecycle.setStarted(parentAdmissionOpen() && session.started() && ownerStarted);
         lifecycle.setVisible(parentAdmissionOpen() && session.visible() && locallyVisible);
-        for (BoundedMailbox mailbox : new ArrayList<>(mailboxes)) mailbox.setPaused(!lifecycle.isActive());
+        int count = mailboxes.size();
+        if (count == 1) {
+            mailboxes.get(0).setPaused(!lifecycle.isActive());
+        } else if (count > 1) {
+            for (BoundedMailbox mailbox : new ArrayList<>(mailboxes)) {
+                if (!lifecycle.admissionClosed()) mailbox.setPaused(!lifecycle.isActive());
+            }
+        }
     }
-    public void setOwnerStarted(boolean started) { checkOpen(); ownerStarted = started; refreshOwner(); }
-    public void setVisible(boolean visible) { checkOpen(); locallyVisible = visible; refreshOwner(); }
+    public void setOwnerStarted(boolean started) {
+        checkOpen();
+        if (ownerStarted == started) return;
+        ownerStarted = started; refreshOwner();
+    }
+    public void setVisible(boolean visible) {
+        checkOpen();
+        if (locallyVisible == visible) return;
+        locallyVisible = visible; refreshOwner();
+    }
     public BindingLease binding(int resourceDependencies) {
         checkOpen();
         BindingLease lease = resourceDependencies == 0 ? lifecycle.lease(LifecycleScope.ALL)
@@ -89,8 +123,10 @@ public final class ViewScope implements AutoCloseable {
     public int ownedBindingCount() { owner.checkOwner(); return bindings.size(); }
     public void rebind() {
         checkOpen(); lifecycle.rebind();
+        if (bindings.isEmpty()) { mailboxes.clear(); return; }
+        ErrorSink sink = errors;
         List<AutoCloseable> old = new ArrayList<>(bindings); bindings.clear(); mailboxes.clear();
-        try { Cleanup.closeAll(old); } catch (Throwable failure) { fail(failure); }
+        try { Cleanup.closeAll(old); } catch (Throwable failure) { fail(failure, sink); }
     }
     public LifecycleScope.CommitResult commit(BindingLease binding, Runnable callback) {
         owner.checkOwner();
@@ -100,24 +136,21 @@ public final class ViewScope implements AutoCloseable {
     public LifecycleScope.CloseRequest requestClose() { return lifecycle.requestClose(); }
     @Override public void close() { lifecycle.close(); }
     private void releaseOwned() {
-        List<AutoCloseable> old = new ArrayList<>(bindings); bindings.clear(); mailboxes.clear();
+        List<AutoCloseable> old = new ArrayList<>(bindings.size() + 2);
+        old.addAll(bindings); bindings.clear(); mailboxes.clear();
         View previous = view; WindowSession parent = session; view = null; session = null;
         errors = null;
         if (previous != null) old.add(() -> previous.removeOnAttachStateChangeListener(attachment));
         if (ownsResources) old.add(resources);
-        if (parent != null) parent.released(this);
+        if (parent != null) parent.released(previous, this);
         Cleanup.closeAll(old);
     }
-    void fail(Throwable failure) {
-        ErrorSink reporter = errors;
-        try { close(); } catch (Throwable cleanup) { if (cleanup != failure) failure.addSuppressed(cleanup); }
-        try { if (reporter != null) reporter.onError(failure); } catch (Throwable logging) { if (logging != failure) failure.addSuppressed(logging); }
-        rethrowFatal(failure);
-        for (Throwable suppressed : failure.getSuppressed()) rethrowFatal(suppressed);
-    }
-    private static void rethrowFatal(Throwable failure) {
-        if (failure instanceof VirtualMachineError) throw (VirtualMachineError) failure;
-        if (failure instanceof ThreadDeath) throw (ThreadDeath) failure;
-        if (failure instanceof LinkageError) throw (LinkageError) failure;
+    void fail(Throwable failure) { fail(failure, errors); }
+    void fail(Throwable failure, ErrorSink fallback) {
+        ErrorSink reporter = errors != null ? errors : fallback;
+        try { close(); } catch (Throwable cleanup) { failure = Cleanup.combine(failure, cleanup); }
+        try { if (reporter != null) reporter.onError(failure); }
+        catch (Throwable logging) { failure = Cleanup.combine(failure, logging); }
+        Cleanup.rethrowFatal(failure);
     }
 }

@@ -21,7 +21,7 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     // Local AAR file dependencies omit their POM; use the Kotlin version the family is built with.
-    androidTestImplementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.21")
+    androidTestImplementation("org.jetbrains.kotlin:kotlin-stdlib:2.5.0")
 }
 fun sha(file: File): String = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
 fun checkPrepared() {

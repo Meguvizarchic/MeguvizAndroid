@@ -2,7 +2,7 @@ import java.security.MessageDigest
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import groovy.json.JsonOutput
 
-plugins { id("com.android.application") version "9.4.1" apply false }
+plugins { id("com.android.application") version "9.5.3" apply false }
 subprojects {
     configurations.configureEach { resolutionStrategy.cacheChangingModulesFor(0, "seconds") }
 }

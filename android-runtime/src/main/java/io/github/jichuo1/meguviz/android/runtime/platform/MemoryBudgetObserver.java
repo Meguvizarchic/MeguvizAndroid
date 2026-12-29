@@ -21,9 +21,10 @@ public abstract class MemoryBudgetObserver implements AutoCloseable {
     MemoryBudgetObserver(Looper looper) { this.looper = looper; }
 
     /**
-     * Registers a process listener on [looper], or returns null before API 37.2. The callback receives the
-     * raw platform signal; use [snapshot] for explicitly named budget/usage values. No thread is created.
-     * Callback work must be short, idempotent and limited to resources owned by the caller.
+     * Registers a process listener on [looper], or returns null before API 37.2 or when
+     * MemoryBudgetManager is unavailable. The callback receives the raw platform signal; use
+     * [snapshot] for explicitly named budget/usage values. No thread is created. Callback work must
+     * be short, idempotent and limited to resources owned by the caller.
      */
     public static MemoryBudgetObserver observeProcess(Context context, Looper looper, LongConsumer callback) {
         Objects.requireNonNull(context, "context");

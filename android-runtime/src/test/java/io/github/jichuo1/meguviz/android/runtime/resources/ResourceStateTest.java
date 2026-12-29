@@ -67,4 +67,21 @@ public class ResourceStateTest {
         assertEquals(0, s.cachedCount()); assertFalse(s.isCurrent(token));
         assertThrows(IllegalStateException.class, () -> resolve(s, "a", 3, 2));
     }
+    @Test public void resolveValidatesSupplierOnHitAndHandlesReentrantSameKeyWithoutOverEvicting() {
+        ResourceState s = scope("host");
+        Value first = resolve(s, "a", ResourceState.ALL, 1);
+        assertSame(first, resolve(s, "a", ResourceState.ALL, 99));
+        assertThrows(NullPointerException.class, () -> s.resolve("host", "colors", 1, "a", ResourceState.ALL, Value.class, null));
+
+        // Reentrantly populating the same key while at capacity must not over-evict below capacity.
+        ResourceState reentrant = scope("host");
+        resolve(reentrant, "a", ResourceState.ALL, 1);
+        Value b = reentrant.resolve("host", "colors", 1, "b", ResourceState.ALL, Value.class, () -> {
+            resolve(reentrant, "b", ResourceState.ALL, 2);
+            return new Value(3);
+        });
+        assertEquals(3, b.value);
+        assertEquals(2, reentrant.cachedCount());
+        assertEquals(1, resolve(reentrant, "a", ResourceState.ALL, 99).value);
+    }
 }

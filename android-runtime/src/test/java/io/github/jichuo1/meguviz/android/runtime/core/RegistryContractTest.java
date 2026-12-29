@@ -63,4 +63,22 @@ public class RegistryContractTest {
         input.clear(); assertEquals(set("render"), descriptor.provides);
         assertThrows(UnsupportedOperationException.class, () -> descriptor.provides.add("other"));
     }
+    @Test public void nullOverrideIsRejectedAndDeepDependencyGraphDoesNotOverflow() {
+        java.util.Map<String, String> nullOverride = new java.util.HashMap<>();
+        nullOverride.put("render", null);
+        assertThrows(IllegalArgumentException.class, () -> new AdapterRegistry<>(
+                Arrays.asList(provider("a", 0, 1, set(), set(), () -> {})), set(), set(), nullOverride));
+
+        int depth = 3_000;
+        java.util.List<AdapterRegistry.Provider<Runnable>> chain = new java.util.ArrayList<>(depth);
+        for (int i = 0; i < depth; i++) {
+            Set<String> deps = i == 0 ? set() : set("p" + (i - 1));
+            AdapterRegistry.Descriptor d = new AdapterRegistry.Descriptor("p" + i, "1", 1, 0, 0,
+                    set("cap" + i), set(), deps, set(), "owner", "session", "caller");
+            chain.add(new AdapterRegistry.Provider<>(d, () -> {}));
+        }
+        AdapterRegistry<Runnable> deep = new AdapterRegistry<>(chain, set(), set(), Collections.emptyMap());
+        assertEquals(depth, deep.descriptors().size());
+        assertSame(deep.descriptors(), deep.descriptors());
+    }
 }

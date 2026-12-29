@@ -253,4 +253,63 @@ public class ScopedResourceLoaderTest {
             loader.close();
         }
     }
+
+    @Test public void errorDuringCloseStillReleasesRemainingProvidersAndDropsBackendReference() throws Exception {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup(); var descriptor = descriptor(activity.get())) {
+            ResourceScope scope = scope(activity.get());
+            final int[] closes = {0};
+            ScopedResourceLoader.Backend errorBackend = new ScopedResourceLoader.Backend() {
+                int seq;
+                @Override public void attach() { }
+                @Override public Object fromApk(ParcelFileDescriptor d) { return "e" + ++seq; }
+                @Override public void setProviders(List<Object> ordered) { }
+                @Override public void detach() { }
+                @Override public void closeProvider(Object provider) {
+                    closes[0]++;
+                    if ("e1".equals(provider)) throw new AssertionError("provider close error");
+                }
+            };
+            ScopedResourceLoader loader = ScopedResourceLoader.openWithBackend(scope, errorBackend);
+            loader.putApk("first", descriptor);
+            loader.putApk("second", descriptor);
+            assertThrows(AssertionError.class, loader::close);
+            // Despite Error on e1, e2 was still closed in the same close() attempt.
+            assertEquals(2, closes[0]);
+            scope.close();
+        }
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            ResourceScope scope = scope(activity.get());
+            ScopedResourceLoader loader = ScopedResourceLoader.openWithBackend(scope, new FakeBackend());
+            loader.close();
+            java.lang.reflect.Field backendField = ScopedResourceLoader.class.getDeclaredField("backend");
+            java.lang.reflect.Field scopeField = ScopedResourceLoader.class.getDeclaredField("scope");
+            backendField.setAccessible(true);
+            scopeField.setAccessible(true);
+            assertNull(backendField.get(loader));
+            assertNull(scopeField.get(loader));
+            Class<?> providersClass = Class.forName(ScopedResourceLoader.class.getName() + "$Api30Providers");
+            for (java.lang.reflect.Field f : providersClass.getDeclaredFields()) {
+                if (!java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                    fail("Stateless Api30Providers must not hold instance fields: " + f.getName());
+                }
+            }
+            scope.close();
+        }
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            ResourceScope scope = scope(activity.get());
+            ScopedResourceLoader.Backend fatalRollbackBackend = new ScopedResourceLoader.Backend() {
+                @Override public void attach() { throw new IllegalStateException("attach failed"); }
+                @Override public Object fromApk(ParcelFileDescriptor d) { return null; }
+                @Override public void setProviders(List<Object> ordered) { }
+                @Override public void detach() { throw new OutOfMemoryError("detach fatal"); }
+                @Override public void closeProvider(Object provider) { }
+            };
+            OutOfMemoryError fatal = assertThrows(OutOfMemoryError.class,
+                    () -> ScopedResourceLoader.openWithBackend(scope, fatalRollbackBackend));
+            assertEquals("detach fatal", fatal.getMessage());
+            assertEquals(1, fatal.getSuppressed().length);
+            assertEquals("attach failed", fatal.getSuppressed()[0].getMessage());
+            scope.close();
+        }
+    }
 }

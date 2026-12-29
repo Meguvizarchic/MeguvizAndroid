@@ -18,7 +18,12 @@ final class io.github.jichuo1.meguviz.android.resourcesloader.ScopedResourceLoad
   public void closeProvider(java.lang.Object);
 }
 Compiled from "ScopedResourceLoader.java"
-interface io.github.jichuo1.meguviz.android.resourcesloader.ScopedResourceLoader$Backend {
+final class io.github.jichuo1.meguviz.android.resourcesloader.ScopedResourceLoader$Api30Providers implements io.github.jichuo1.meguviz.android.resourcesloader.ScopedResourceLoader$ProviderFactory {
+  public java.lang.Object fromApk(android.os.ParcelFileDescriptor) throws java.io.IOException;
+  public void closeProvider(java.lang.Object);
+}
+Compiled from "ScopedResourceLoader.java"
+interface io.github.jichuo1.meguviz.android.resourcesloader.ScopedResourceLoader$Backend extends io.github.jichuo1.meguviz.android.resourcesloader.ScopedResourceLoader$ProviderFactory {
   public abstract void attach();
   public abstract java.lang.Object fromApk(android.os.ParcelFileDescriptor) throws java.io.IOException;
   public abstract void setProviders(java.util.List<java.lang.Object>);
@@ -38,6 +43,11 @@ Compiled from "ScopedResourceLoader.java"
 public final class io.github.jichuo1.meguviz.android.resourcesloader.ScopedResourceLoader$PreparedApk implements java.lang.AutoCloseable {
   public boolean isPending();
   public void close();
+}
+Compiled from "ScopedResourceLoader.java"
+interface io.github.jichuo1.meguviz.android.resourcesloader.ScopedResourceLoader$ProviderFactory {
+  public abstract java.lang.Object fromApk(android.os.ParcelFileDescriptor) throws java.io.IOException;
+  public abstract void closeProvider(java.lang.Object);
 }
 Compiled from "ScopedResourceLoader.java"
 public final class io.github.jichuo1.meguviz.android.resourcesloader.ScopedResourceLoader$Status extends java.lang.Enum<io.github.jichuo1.meguviz.android.resourcesloader.ScopedResourceLoader$Status> {

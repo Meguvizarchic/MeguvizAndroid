@@ -10,7 +10,6 @@ package io.github.jichuo1.meguviz.android.runtime.core;
 
 import org.junit.Test;
 import java.lang.reflect.Field;
-import java.util.IdentityHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.Assert.*;
 import static io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox.*;
@@ -36,8 +35,7 @@ public class MailboxHandleItemContractTest {
         BoundedMailbox box = mailbox(2, 2, 8);
         BoundedMailbox.Slot slot = box.newSlot();
         WorkHandle state = box.offerState(slot, token, () -> { }, releases::incrementAndGet).handle();
-        IdentityHashMap<?, ?> latest = reflect(box, "latest");
-        assertSame("the returned handle must be the latest-state entry itself", state, latest.get(slot));
+        assertSame("the returned handle must be the latest-state entry itself", state, reflect(slot, "latest"));
 
         WorkHandle command = box.offerCommand(token, () -> { }, releases::incrementAndGet).handle();
         BoundedMailbox.HandleQueue commands = reflect(box, "commands");

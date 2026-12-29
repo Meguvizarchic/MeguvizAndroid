@@ -400,4 +400,107 @@ public class MailboxContractTest {
         assertEquals(Admission.UNSUPPORTED, left.offerCommand(foreign, () -> {}, releases::incrementAndGet).admission());
         assertEquals(0, releases.get());
     }
+
+    @Test public void extractedCommandTerminationRestoresCommandCapacity() {
+        // Terminating extracted commands via STALE, CANCELLED, and INACTIVE must decrement pendingCommands.
+        BoundedMailbox box = mailbox(1, 2, 2);
+        WorkToken staleToken = scope.lease(LifecycleScope.BINDING).token();
+        WorkHandle stale1 = box.offerCommand(staleToken, () -> fail("stale1"), releases::incrementAndGet).handle();
+        WorkHandle stale2 = box.offerCommand(staleToken, () -> fail("stale2"), releases::incrementAndGet).handle();
+        box.afterExtract = () -> { box.afterExtract = null; scope.rebind(); };
+        runtime.frame();
+        assertEquals(Outcome.STALE, stale1.outcome());
+        assertEquals(Outcome.STALE, stale2.outcome());
+        assertEquals(0, box.pendingCommandCount());
+
+        WorkToken fresh = scope.lease(LifecycleScope.BINDING).token();
+        WorkHandle cancel1 = box.offerCommand(fresh, () -> fail("cancel1"), releases::incrementAndGet).handle();
+        WorkHandle cancel2 = box.offerCommand(fresh, () -> fail("cancel2"), releases::incrementAndGet).handle();
+        box.afterExtract = () -> {
+            box.afterExtract = null;
+            ControlledRuntime.background(() -> {
+                assertEquals(Cancellation.CANCELLED, cancel1.cancel());
+                assertEquals(Cancellation.CANCELLED, cancel2.cancel());
+            });
+        };
+        runtime.frame();
+        assertEquals(0, box.pendingCommandCount());
+
+        // Subsequent commands up to full capacity must still be admitted and executed.
+        assertEquals(Admission.ACCEPTED, box.offerCommand(fresh, () -> commits.add(1), releases::incrementAndGet).admission());
+        assertEquals(Admission.ACCEPTED, box.offerCommand(fresh, () -> commits.add(2), releases::incrementAndGet).admission());
+        runtime.drain();
+        assertEquals(Arrays.asList(1, 2), commits);
+        assertEquals(0, box.pendingCommandCount());
+        assertEquals(6, releases.get());
+        box.close();
+    }
+
+    @Test public void setPausedCleanupFailureStillReleasesCancelledCommandsAndCloses() {
+        List<Throwable> errors = new ArrayList<>();
+        ControlledRuntime local = new ControlledRuntime();
+        LifecycleScope localScope = local.activeScope();
+        WorkToken localToken = localScope.lease(LifecycleScope.ALL).token();
+        boolean[] failRemove = {false};
+        FrameDriver throwingDriver = new FrameDriver() {
+            FrameDriver.Callback pending;
+            @Override public boolean request(FrameDriver.Callback callback) { pending = callback; return true; }
+            @Override public void remove(FrameDriver.Callback callback) {
+                if (pending == callback) pending = null;
+                if (failRemove[0]) { failRemove[0] = false; throw new IllegalStateException("remove failed"); }
+            }
+        };
+        FrameScheduler localScheduler = new FrameScheduler(local, throwingDriver, errors::add, 4);
+        BoundedMailbox box = new BoundedMailbox(localScope, localScheduler, errors::add, 2, 4, 4);
+        box.offerCommand(localToken, () -> fail("paused"), releases::incrementAndGet);
+        box.offerCommand(localToken, () -> fail("paused"), releases::incrementAndGet);
+        failRemove[0] = true;
+        box.setPaused(true);
+        assertEquals("all cancelled command releases must still run", 2, releases.get());
+        assertTrue(box.isClosed());
+        assertEquals(0, box.pendingCommandCount());
+        assertEquals(1, errors.size());
+        assertEquals("remove failed", errors.get(0).getMessage());
+        localScheduler.close(); localScope.close();
+    }
+
+    @Test public void callbackClosingMailboxBeforeThrowingStillReportsToErrorSink() {
+        List<Throwable> errors = new ArrayList<>();
+        BoundedMailbox box = new BoundedMailbox(scope, scheduler, errors::add, 1, 2, 2);
+        box.offerCommand(token, () -> {
+            box.close();
+            throw new IllegalStateException("after close");
+        }, releases::incrementAndGet);
+        runtime.drain();
+        assertTrue(box.isClosed());
+        assertEquals(1, releases.get());
+        assertEquals(1, errors.size());
+        assertEquals("after close", errors.get(0).getMessage());
+
+        errors.clear(); releases.set(0);
+        BoundedMailbox releaseFails = new BoundedMailbox(scope, scheduler, errors::add, 1, 2, 2);
+        releaseFails.offerCommand(token, releaseFails::close, () -> {
+            releases.incrementAndGet();
+            throw new IllegalArgumentException("release after close");
+        });
+        runtime.drain();
+        assertTrue(releaseFails.isClosed());
+        assertEquals(1, releases.get());
+        assertEquals(1, errors.size());
+        assertEquals("release after close", errors.get(0).getMessage());
+    }
+
+    @Test public void offersBatchRejectsReentrantMutationDuringSubmit() {
+        BoundedMailbox box = mailbox(2, 4, 4);
+        Slot slot = box.newSlot();
+        Offers offers = box.offers();
+        offers.state(slot, token, () -> {}, () -> offers.clear());
+        offers.state(slot, token, () -> {});
+        offers.command(token, () -> fail("should fail closed after reentrant clear"));
+        offers.submit();
+        assertTrue(box.isClosed());
+        assertNotNull(box.lastFailure());
+        assertTrue(box.lastFailure() instanceof IllegalStateException);
+        assertEquals(1, runtime.errors.size());
+    }
 }

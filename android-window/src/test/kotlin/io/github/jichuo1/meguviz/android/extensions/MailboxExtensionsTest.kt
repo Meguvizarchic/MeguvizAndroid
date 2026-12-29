@@ -100,6 +100,22 @@ class MailboxExtensionsTest {
         assertEquals(listOf("first", "second"), ran)
     }
 
+    @Test fun submitBatchReusedEmptyBatchAndEarlyReturnDoNotThrow() {
+        val ran = mutableListOf<String>()
+        val offers = box.offers()
+        assertEquals(1, offers.submitBatch { command(token) { ran += "first" } })
+        assertEquals(0, offers.submitBatch { })
+        assertEquals(0, offers.size())
+        val skip = true
+        assertEquals(0, offers.submitBatch {
+            if (skip) return@submitBatch
+            command(token) { ran += "never" }
+        })
+        assertEquals(1, offers.submitBatch { command(token) { ran += "after" } })
+        owner.drain()
+        assertEquals(listOf("first", "after"), ran)
+    }
+
     @Test fun submitBatchIsInlinedWithoutAFunctionObject() {
         // Bytecode proof, read from the compiled probe below: the call site references neither the
         // extension function nor a Kotlin function type, so no block object is created or invoked.

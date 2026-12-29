@@ -6,6 +6,30 @@ public final class io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters
   public static io.github.jichuo1.meguviz.android.runtime.core.Registration bindViewOwner(androidx.lifecycle.LifecycleOwner, io.github.jichuo1.meguviz.android.window.ViewScope);
   public static io.github.jichuo1.meguviz.android.runtime.core.Registration bindFragmentView(androidx.fragment.app.Fragment, io.github.jichuo1.meguviz.android.window.ViewScope);
 }
+Compiled from "LifecycleAdapters.java"
+class io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters$1 implements io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters$BindingTarget {
+  public io.github.jichuo1.meguviz.android.runtime.core.OwnerDispatcher dispatcher();
+  public boolean admissionOpen();
+  public void setStarted(boolean);
+  public void own(io.github.jichuo1.meguviz.android.runtime.core.Registration);
+  public void close();
+}
+Compiled from "LifecycleAdapters.java"
+class io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters$2 implements io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters$BindingTarget {
+  public io.github.jichuo1.meguviz.android.runtime.core.OwnerDispatcher dispatcher();
+  public boolean admissionOpen();
+  public void setStarted(boolean);
+  public void own(io.github.jichuo1.meguviz.android.runtime.core.Registration);
+  public void close();
+}
+Compiled from "LifecycleAdapters.java"
+interface io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters$BindingTarget {
+  public abstract io.github.jichuo1.meguviz.android.runtime.core.OwnerDispatcher dispatcher();
+  public abstract boolean admissionOpen();
+  public abstract void setStarted(boolean);
+  public abstract void own(io.github.jichuo1.meguviz.android.runtime.core.Registration);
+  public abstract void close();
+}
 Compiled from "ManualWindowOwner.java"
 public final class io.github.jichuo1.meguviz.android.lifecycle.ManualWindowOwner implements java.lang.AutoCloseable {
   public io.github.jichuo1.meguviz.android.lifecycle.ManualWindowOwner(io.github.jichuo1.meguviz.android.window.WindowSession);

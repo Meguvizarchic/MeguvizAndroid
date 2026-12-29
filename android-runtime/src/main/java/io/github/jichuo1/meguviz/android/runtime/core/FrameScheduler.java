@@ -21,14 +21,15 @@ public final class FrameScheduler implements AutoCloseable {
     private final int globalQuota;
     private final List<FrameChannel> channels = new ArrayList<>();
     private final FrameDriver.Callback frameCallback = new FrameDriver.Callback() {
-        @Override public void onFrame(long time) { FrameScheduler.this.onFrame(time, null, null); }
+        @Override public void onFrame(long time) { FrameScheduler.this.onFrame(time, false, 0L, 0L); }
         @Override public void onFrame(long time, long deadline, long presentation) {
-            FrameScheduler.this.onFrame(time, deadline, presentation);
+            FrameScheduler.this.onFrame(time, true, deadline, presentation);
         }
     };
     private boolean scheduled;
     private boolean draining;
     private boolean closed;
+    private int pendingCount;
     private int cursor;
     private long sequence;
     /** Reused per-frame snapshot buffer; grows with the channel count. Package-private for contract tests. */
@@ -48,28 +49,35 @@ public final class FrameScheduler implements AutoCloseable {
         if (closed) throw new IllegalStateException("Scheduler closed: openChannel() was refused because this FrameScheduler is closed. A closed scheduler cannot be reopened; create a new one for the new owner.");
         if (quota <= 0) throw new IllegalArgumentException("Positive channel quota required");
         Objects.requireNonNull(identity); Objects.requireNonNull(callback);
-        for (FrameChannel channel : channels) {
-            if (channel.identity == identity) throw new IllegalStateException("Owner already has a frame driver channel");
+        for (int i = 0, n = channels.size(); i < n; i++) {
+            if (channels.get(i).identity == identity) throw new IllegalStateException("Owner already has a frame driver channel");
         }
         FrameChannel channel = new FrameChannel(this, owner, identity, callback, quota);
         channels.add(channel);
         return channel;
     }
 
+    private void markPending(FrameChannel channel) {
+        if (!channel.pending) {
+            channel.pending = true;
+            pendingCount++;
+        }
+    }
+
     private boolean hasPending() {
-        for (FrameChannel channel : channels) if (channel.pending) return true;
-        return false;
+        return pendingCount > 0;
     }
 
     private void schedule() {
-        if (closed || scheduled || draining || !hasPending()) return;
+        if (closed || scheduled || draining || pendingCount == 0) return;
         scheduled = true;
         boolean accepted;
         try { accepted = driver.request(frameCallback); }
         catch (Throwable failure) {
             scheduled = false;
             ErrorSink sink = failures.sink();
-            close();
+            try { close(); }
+            catch (Throwable cleanup) { failure = Failures.combine(failure, cleanup); }
             failures.reportTo(sink, failure);
             throw new IllegalStateException("Frame driver failed", failure);
         }
@@ -80,7 +88,7 @@ public final class FrameScheduler implements AutoCloseable {
         }
     }
 
-    private void onFrame(long time, Long deadline, Long presentation) {
+    private void onFrame(long time, boolean hasDeadline, long deadline, long presentation) {
         owner.checkOwner();
         if (closed || !scheduled) return;
         scheduled = false;
@@ -101,50 +109,66 @@ public final class FrameScheduler implements AutoCloseable {
             if (reusing) batchEntries = grown;
         }
         int count = 0;
-        for (int offset = 0; offset < size; offset++) {
-            FrameChannel channel = channels.get((start + offset) % size);
-            if (channel.pending) {
-                channel.pending = false;
-                BatchEntry entry = batch[count];
-                if (entry == null) { entry = new BatchEntry(); batch[count] = entry; }
-                entry.reset(channel, channel.cancellation);
-                count++;
+        if (pendingCount > 0) {
+            for (int offset = 0; offset < size && pendingCount > 0; offset++) {
+                FrameChannel channel = channels.get((start + offset) % size);
+                if (channel.pending) {
+                    channel.pending = false;
+                    pendingCount--;
+                    BatchEntry entry = batch[count];
+                    if (entry == null) { entry = new BatchEntry(); batch[count] = entry; }
+                    entry.reset(channel, channel.cancellation);
+                    count++;
+                }
             }
         }
         if (size > 0) cursor = (start + 1) % size;
-        int remaining = globalQuota;
-        FrameTick tick = new FrameTick(++sequence, time, deadline, presentation);
+        Throwable primary = null;
         try {
-            for (int index = 0; index < count; index++) {
-                BatchEntry entry = batch[index];
-                FrameChannel channel = entry.channel;
-                if (closed) break;
-                entry.processed = true;
-                if (channel.callback == null || entry.cancellation != channel.cancellation) continue;
-                if (remaining == 0) { channel.pending = true; continue; }
-                int quota = Math.min(remaining, channel.quota);
-                try {
-                    int consumed = channel.callback.drain(tick, quota);
-                    if (consumed < 0 || consumed > quota) throw new IllegalStateException("Frame callback violated quota");
-                    remaining -= Math.max(1, consumed);
-                } catch (Throwable failure) {
-                    remaining -= quota;
-                    // A throwing close listener must not hide the original drain failure.
-                    try { channel.close(); }
-                    catch (Throwable cleanup) { failure = Failures.combine(failure, cleanup); }
-                    failures.report(failure);
+            if (count > 0) {
+                int remaining = globalQuota;
+                FrameTick tick = new FrameTick(++sequence, time, hasDeadline, deadline, presentation);
+                for (int index = 0; index < count; index++) {
+                    BatchEntry entry = batch[index];
+                    FrameChannel channel = entry.channel;
+                    if (closed) break;
+                    entry.processed = true;
+                    if (channel.callback == null || entry.cancellation != channel.cancellation) continue;
+                    if (remaining == 0) { markPending(channel); continue; }
+                    int quota = Math.min(remaining, channel.quota);
+                    try {
+                        int consumed = channel.callback.drain(tick, quota);
+                        if (consumed < 0 || consumed > quota) throw new IllegalStateException("Frame callback violated quota");
+                        remaining -= Math.max(1, consumed);
+                    } catch (Throwable failure) {
+                        remaining -= quota;
+                        // A throwing close listener must not hide the original drain failure.
+                        try { channel.close(); }
+                        catch (Throwable cleanup) { failure = Failures.combine(failure, cleanup); }
+                        failures.report(failure);
+                    }
                 }
             }
+        } catch (Throwable error) {
+            primary = error;
+            throw error;
         } finally {
             draining = wasDraining;
             for (int index = 0; index < count; index++) {
                 BatchEntry entry = batch[index];
                 if (!entry.processed && entry.channel.callback != null && entry.cancellation == entry.channel.cancellation)
-                    entry.channel.pending = true;
+                    markPending(entry.channel);
                 // Drop the channel reference so a closed or replaced channel is never retained.
                 entry.channel = null;
             }
-            schedule();
+            if (primary == null) {
+                schedule();
+            } else {
+                try { schedule(); }
+                catch (Throwable secondary) {
+                    if (secondary != primary && primary.getSuppressed().length < 8) primary.addSuppressed(secondary);
+                }
+            }
         }
     }
 
@@ -160,13 +184,16 @@ public final class FrameScheduler implements AutoCloseable {
         Throwable first = null;
         try { if (scheduled) driver.remove(frameCallback); } catch (Throwable failure) { first = failure; }
         scheduled = false;
-        for (FrameChannel channel : new ArrayList<>(channels)) {
-            try { channel.close(); }
-            catch (Throwable failure) {
-                first = Failures.combine(first, failure);
+        if (!channels.isEmpty()) {
+            for (FrameChannel channel : new ArrayList<>(channels)) {
+                try { channel.close(); }
+                catch (Throwable failure) {
+                    first = Failures.combine(first, failure);
+                }
             }
+            channels.clear();
         }
-        channels.clear();
+        pendingCount = 0;
         // Replace the snapshot buffer wholesale; an in-flight onFrame keeps its own local array.
         batchEntries = new BatchEntry[0];
         failures.clearSink();
@@ -205,10 +232,15 @@ public final class FrameScheduler implements AutoCloseable {
         public void requestFrame() {
             owner.checkOwner();
             if (callback == null || scheduler == null || scheduler.closed) throw new IllegalStateException("Frame channel closed: the channel (or its scheduler) is already closed, so listeners and frame requests are refused. Open a new channel with openChannel().");
-            pending = true; scheduler.schedule();
+            scheduler.markPending(this); scheduler.schedule();
         }
         public void cancelPending() {
-            owner.checkOwner(); pending = false; cancellation++;
+            owner.checkOwner();
+            cancellation++;
+            if (pending) {
+                pending = false;
+                if (scheduler != null) scheduler.pendingCount--;
+            }
             if (scheduler != null && scheduler.scheduled && !scheduler.hasPending()) {
                 try { scheduler.driver.remove(scheduler.frameCallback); } finally { scheduler.scheduled = false; }
             }

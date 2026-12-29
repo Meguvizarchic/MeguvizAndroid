@@ -223,6 +223,51 @@ public class RetiringRegistryTest {
         owner.close().tryRelease();
     }
 
+    @Test public void stripedHighLeaseBoundAndConcurrentReplacementDrainCleanly() throws Exception {
+        int maxLeases = 32;
+        AtomicInteger releases = new AtomicInteger();
+        RetiringRegistry<String> owner = new RetiringRegistry<>(registry("s0"), maxLeases, 22, releases::incrementAndGet);
+        List<RetiringRegistry.Lease<String>> held = new ArrayList<>();
+        for (int i = 0; i < maxLeases; i++) {
+            RetiringRegistry.Lease<String> lease = owner.tryAcquire();
+            assertNotNull("lease " + i + " must succeed within bound", lease);
+            held.add(lease);
+        }
+        assertNull("exceeding striped maxLeases must return null", owner.tryAcquire());
+        for (RetiringRegistry.Lease<String> lease : held) lease.close();
+
+        ExecutorService executor = Executors.newFixedThreadPool(4);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<?>> workers = new ArrayList<>();
+        try {
+            for (int w = 0; w < 4; w++) {
+                workers.add(executor.submit(() -> {
+                    start.await();
+                    for (int n = 0; n < 1000; n++) {
+                        RetiringRegistry.Lease<String> lease = owner.tryAcquire();
+                        if (lease != null) {
+                            assertNotNull(lease.snapshot().bind("render"));
+                            lease.close();
+                        }
+                    }
+                    return null;
+                }));
+            }
+            List<RetiringRegistry.Retirement<String>> retired = new ArrayList<>();
+            start.countDown();
+            for (int i = 1; i <= 20; i++) retired.add(owner.replace(registry("s" + i), releases::incrementAndGet));
+            for (Future<?> worker : workers) worker.get(10, TimeUnit.SECONDS);
+            retired.add(owner.close());
+            for (RetiringRegistry.Retirement<String> item : retired) {
+                assertTrue(item.isDrained());
+                assertTrue(item.tryRelease());
+            }
+            assertEquals(21, releases.get());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
     private static Object field(Object target, String name) throws Exception {
         Field field = target.getClass().getDeclaredField(name);
         field.setAccessible(true);
