@@ -1,14 +1,14 @@
 # MeguvizAndroid API 与模块速查
 
-本文件列出 `MeguvizAndroid` 已发布 Maven Central `1.2.0` 与当前源码 `main`（下一发布版预备）的制品坐标、工具链门槛、核心公开 API 签名，以及与 Meguviz 家族其他库的协作边界。
+本文件列出 `MeguvizAndroid` 当前版本 **`1.2.3`**（`main`）与历史 Maven Central `1.2.0` 的制品坐标、工具链门槛、核心公开 API 签名，以及与 Meguviz 家族其他库的协作边界。
 
-> **双轨发布标记约定**：下文未加后缀的符号均已包含在 **Maven Central `1.2.0`**；标注 **`[main]`** 的符号为当前源码 `main` 新增（尚未包含在已发布的 Central `1.2.0` 中，将随下一不可变版本发布）。
+> **版本标记说明**：下文未加后缀的符号均已包含在 **Maven Central `1.2.0`**；标注 **`[main]`** 的符号为 **`1.2.3`** 新增（尚未包含在已发布的 Central `1.2.0` 中）。
 
 ## 1. 制品坐标与环境要求
 
-所有模块均已发布至 Maven Central（`groupId`：`io.github.jichuo1.meguviz`，已发布版本 `1.2.0`），受 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0` 管理；全系列零 JitPack。
+所有模块使用统一 `groupId`：`io.github.jichuo1.meguviz`；当前仓库版本为 **`1.2.3`**（Maven Central 已发布稳定基线为 `1.2.0`，受 `io.github.jichuo1.meguviz:meguviz-bom:1.2.0` 管理；全系列零 JitPack）。
 
-| Artifact ID | minSdk | compileSdk | Java 字节码 | 传递依赖（当前 `main` 候选 POM） | 核心职责 |
+| Artifact ID | minSdk | compileSdk | Java 字节码 | 传递依赖（`1.2.3` 候选 POM） | 核心职责 |
 | --- | --- | --- | --- | --- | --- |
 | `meguviz-android-runtime` | `27` | `37` | `17` | 无 AndroidX 依赖（AGP 9 候选 POM 含 `kotlin-stdlib:2.5.0`） | 作用域、生命周期代次、有界邮箱、帧调度、无锁退役注册表、资源状态、`MemoryBudgetObserver` |
 | `meguviz-android-window` | `27` | `37` | `17` | `meguviz-android-runtime`、`androidx.core:core:1.19.1`、`kotlin-stdlib:2.5.0`（Central `1.2.0` 为 `2.4.21`） | `WindowSession`、`ViewScope`、`InsetsSlot`、`WindowCallbackLease`、`ObserverRegistration`、Kotlin 扩展 |
@@ -16,8 +16,8 @@
 | `meguviz-android-resources-loader` | `27` | `37` | `17` | `meguviz-android-runtime`、`kotlin-stdlib:2.5.0` | `ScopedResourceLoader`（API 30+ 动态加载 APK 资源） |
 
 > **工具链与元数据提示**：
-> - **当前源码 `main` 工具链**：Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0`、`androidx.fragment:1.9.1`（`libs.versions.toml` 与 `samples`）、Java 字节码目标维持 `17`（CI 运行于 Temurin JDK 25）。
-> - **Kotlin 元数据双轨**：仅 `android-window` 包含 Kotlin 源码。已发布 Central `1.2.0` 携带 Kotlin `2.4.0` 元数据（Kotlin 消费方需 `2.3+`）；当前 `main` 编译产物携带 Kotlin `2.5.0` 元数据（源码消费方需 Kotlin `2.4+`，推荐 `2.5.0`）。纯 Java 消费方不受 Kotlin 编译器版本门槛限制。
+> - **`1.2.3` 工具链**：Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0`、`androidx.fragment:1.9.1`（`libs.versions.toml` 与 `samples`）、Java 字节码目标维持 `17`（CI 运行于 Temurin JDK 25）。
+> - **Kotlin 元数据差异**：仅 `android-window` 包含 Kotlin 源码。已发布 Central `1.2.0` 携带 Kotlin `2.4.0` 元数据（Kotlin 消费方需 `2.3+`）；`1.2.3` 编译产物携带 Kotlin `2.5.0` 元数据（消费方需 Kotlin `2.4+`，推荐 `2.5.0`）。纯 Java 消费方不受 Kotlin 编译器版本限制。
 > - **API 37.2 隔离**：`android-runtime` 内部以 `compileSdkMinor = 2` 编译 `MemoryBudgetApi37` 并以运行时完整版本检查保护，其 AAR `minCompileSdk` 仍声明为 `37`，消费方无需升级到 `37.2`。
 > - 仓库内部 `testkit`（`ControlledExecutor`、`TestClock`）为测试专用模块，不随 Maven 制品发布。
 

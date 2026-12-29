@@ -1,6 +1,6 @@
 # MeguvizAndroid 迁移对照与排障
 
-本文档提供存量 Android 代码迁移到 `MeguvizAndroid`（Central `1.2.0` 与源码 `main` 下一版本预备）的前后写法对照、高频反模式与推荐快路径、生命周期与所有权规则、常见错误排查及可逆回退方案。标注 **`[main]`** 的 API 仅在当前源码 `main`（下一发布版预备）可用，Central `1.2.0` 消费方请使用对应 `1.2.0` 写法。
+本文档提供存量 Android 代码迁移到 `MeguvizAndroid`（`1.2.3` 与历史 Central `1.2.0`）的前后写法对照、高频反模式与推荐快路径、生命周期与所有权规则、常见错误排查及可逆回退方案。标注 **`[main]`** 的 API 为 **`1.2.3`** 新增，Central `1.2.0` 消费方请使用对应 `1.2.0` 写法。
 
 ## 1. 存量代码迁移范式
 
@@ -177,11 +177,11 @@ observerRef.set(observer);
 // if (active != null) new Handler(bgHandlerThread.getLooper()).post(active::close);
 ```
 
-## 2. 高频反模式 vs 推荐快路径对照
+## 2. 常见误区与推荐写法对照
 
-| 反模式（常见笨拙写法） | 隐患 / 额外开销 | 推荐快路径写法 |
+| 不推荐写法 | 隐患 / 额外开销 | 推荐写法 |
 | --- | --- | --- |
-| **`WeakHashMap<View, Binding>` 存宿主绑定**（头号红线） | `Binding` 强引 `View`/`ViewScope` 形成反向强引用环，`WeakHashMap` 永不回收，Activity 泄漏 | 用 `ViewScope.own(...)` / `ownBinding(...)` / `WindowSession.own(...)` 随生命周期释放 |
+| **`WeakHashMap<View, Binding>` 存宿主绑定** | `Binding` 强引 `View`/`ViewScope` 形成反向强引用环，`WeakHashMap` 无法回收导致 Activity 泄漏 | 用 `ViewScope.own(...)` / `ownBinding(...)` / `WindowSession.own(...)` 随生命周期释放 |
 | 多处 `new MainThreadDispatcher()` | 每个实例新建 `Handler(Looper.getMainLooper())` | `MainThreadDispatcher.shared()` **`[main]`** |
 | 高频后台逐条调 `offerState`/`offerCommand` | 每次独立加锁并分配 `Submission` + `WorkHandle` | 无需 `WorkHandle` 时改用 `tryOfferState`/`tryOfferCommand` 或 `Offers.submitWithoutHandles()` **`[main]`**；`1.2.0` 复用 `Offers.submit()` |
 | 帧回调内调 `tick.deadlineNanos()` / `tick.workBudgetNanos(...)` | 每次返回装箱 `Long`（16 B/帧） | `tick.hasDeadline()` + `tick.deadlineNanosOr(fb)` / `tick.workBudgetNanosOr(now, reserve, fb)` **`[main]`** |

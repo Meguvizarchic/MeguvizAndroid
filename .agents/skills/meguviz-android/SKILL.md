@@ -1,6 +1,6 @@
 ---
 name: meguviz-android
-description: 在 Android 工程中接入 MeguvizAndroid（Central 1.2.0 与 main 下一版本预备：WindowSession、LifecycleAdapters、ViewScope、BoundedMailbox 含无句柄快路径、ResourceScope、InsetsSlot、MemoryBudgetObserver、ScopedResourceLoader），或将手工 Activity/Fragment/Dialog 监听管理、无界 Handler.post 更新 View、WeakHashMap<View, Binding> 泄漏环与冲突的 WindowInsets/Callback 写法迁移至作用域化绑定。涉及原生界面树与声明式属性系统时转交 MeguvizUI，涉及可复用绘制配方与 FlightCache 时转交 MeguvizDrawable，涉及玻璃 blur/折射材质与动效时转交 LumenCoacervationEngine。
+description: 在 Android 工程中接入 MeguvizAndroid（1.2.3 / Central 1.2.0 基线：WindowSession、LifecycleAdapters、ViewScope、BoundedMailbox 含无句柄快路径、ResourceScope、InsetsSlot、MemoryBudgetObserver、ScopedResourceLoader），或将手工 Activity/Fragment/Dialog 监听管理、无界 Handler.post 更新 View、WeakHashMap<View, Binding> 泄漏环与冲突的 WindowInsets/Callback 写法迁移至作用域化绑定。涉及原生界面树与声明式属性系统时转交 MeguvizUI，涉及可复用绘制配方与 FlightCache 时转交 MeguvizDrawable，涉及玻璃 blur/折射材质与动效时转交 LumenCoacervationEngine。
 ---
 
 # MeguvizAndroid 接入与迁移
@@ -9,15 +9,15 @@ description: 在 Android 工程中接入 MeguvizAndroid（Central 1.2.0 与 main
 
 ## 第 1 阶段：盘点工程现状
 
-1. **检查构建配置与编译基线（双轨区分）**
+1. **检查构建配置与编译基线**
    - 读取 `settings.gradle(.kts)`、`build.gradle(.kts)`、`gradle/libs.versions.toml` 与模块 `AndroidManifest.xml`。
    - 确认工程满足基线：`compileSdk` 为 `37` 或更新版本，`minSdk` 为 `27` 或更高，Java 编译目标为 `17`（`JavaVersion.VERSION_17` 不变）。
-   - **Kotlin 元数据与发布边界检查（务必先确认消费方用 Central `1.2.0` 还是源码 `main`）**：
-     - **Maven Central 已发布 `1.2.0`**：以 Kotlin `2.4.21` 编译，`meguviz-android-window` 携带 Kotlin `2.4.0` 元数据，Kotlin 消费方须使用 Kotlin `2.3+`。
-     - **当前源码 `main`（下一发布版预备）**：Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0`，`meguviz-android-window` 携带 Kotlin `2.5.0` 元数据（Kotlin 消费方须使用 Kotlin `2.4+`，推荐 `2.5.0`）；因 AGP 9 内置 Kotlin，四模块本地候选 POM 均传递引入 `kotlin-stdlib:2.5.0`。纯 Java 消费方无 Kotlin 编译器版本门槛。
-     - **严禁照搬未发布符号**：本技能及参考文档中标注 **`[main / 下一版本]`** 的 API 尚未包含在已发布 Central `1.2.0` 中；消费 Central `1.2.0` 时请仅使用 `1.2.0` 已有接口。
+   - **Kotlin 元数据与版本差异检查（先确认消费方使用 `1.2.3` 还是历史 Central `1.2.0`）**：
+     - **当前版本 `1.2.3`（`main`）**：Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0`，`meguviz-android-window` 携带 Kotlin `2.5.0` 元数据（Kotlin 消费方须使用 Kotlin `2.4+`，推荐 `2.5.0`）；因 AGP 9 内置 Kotlin，四模块候选 POM 均传递引入 `kotlin-stdlib:2.5.0`。纯 Java 消费方无 Kotlin 编译器版本限制。
+     - **历史 Maven Central 已发布 `1.2.0`**：以 Kotlin `2.4.21` 编译，`meguviz-android-window` 携带 Kotlin `2.4.0` 元数据，Kotlin 消费方须使用 Kotlin `2.3+`。
+     - **避免在 `1.2.0` 工程误用新增 API**：本技能及参考文档中标注 **`[1.2.3]`** / **`[main]`** 的 API 仅包含在 `1.2.3` 中，尚未包含在已发布的 Central `1.2.0` 中；消费 Central `1.2.0` 时请仅使用 `1.2.0` 已有接口。
 2. **检索存量调用点与高频风险**
-   - **头号红线 — `WeakHashMap<View, Binding>` 反向强引用泄漏环**：若以 `View` 为键存入 `WeakHashMap`，而值对象（或其持有的 `ViewScope`/回调闭包）强引用该 `View`/`Context`，`WeakHashMap` 键永不回收，直接导致 Activity/View 泄漏。必须改由 `WindowSession.own(...)` / `ViewScope.own(...)` / `ownBinding(...)` 托管释放。
+   - **`WeakHashMap<View, Binding>` 反向强引用泄漏**：若以 `View` 为键存入 `WeakHashMap`，而值对象（或其持有的 `ViewScope`/回调闭包）强引用该 `View`/`Context`，`WeakHashMap` 键将无法回收，导致 Activity/View 泄漏。应改由 `WindowSession.own(...)` / `ViewScope.own(...)` / `ownBinding(...)` 托管释放。
    - 手工生命周期监听：在 `onStart`、`onStop`、`onDestroy` 中分散注册和移除回调，或 Fragment 误绑定自身生命周期而非 `viewLifecycleOwner`。
    - 跨线程更新 UI 与热路径分配：后台线程直调 `Handler.post` / `View.post`、每处 `new MainThreadDispatcher()`、循环逐条 `offer*` 产生冗余锁竞争与分配、或在列表复用后写回旧数据。
    - 覆盖式系统槽位：直接调用 `ViewCompat.setOnApplyWindowInsetsListener`、`Window.setCallback` 或 `ViewTreeObserver.addOnPreDrawListener`，导致多宿主覆盖或分离后漏释。
@@ -86,29 +86,29 @@ manualOwner.onStart();
 dialog.setOnDismissListener(d -> manualOwner.onDismiss());
 ```
 
-### 3. 快路径显式指引（笨拙写法 vs 推荐快路径）
+### 3. 常见误区与推荐写法
 
-| 场景 | 笨拙写法（避免） | 推荐快路径 | 可用版本 |
+| 场景 | 不推荐写法 | 推荐写法 | 可用版本 |
 | --- | --- | --- | --- |
-| 宿主绑定表（**头号红线**） | `WeakHashMap<View, Binding>` 且 `Binding` 强引 `View` | `ViewScope.own(...)` / `ownBinding(...)` / `WindowSession.own(...)` | Central `1.2.0`+ |
-| 主线程分发器 | 每处 `new MainThreadDispatcher()` | `MainThreadDispatcher.shared()` | `[main / 下一版本]` |
-| 高频免句柄投递 | 循环逐条 `offerState` / `offerCommand` | `tryOfferState` / `tryOfferCommand`（无 `release` 稳态 `0 B/offer`）或 `Offers.submitWithoutHandles()`；`1.2.0` 复用 `Offers.submit()` / Kotlin `offers.submitBatch { ... }` | `Offers`: `1.2.0`+；`tryOffer*` / `submitWithoutHandles`: `[main / 下一版本]` |
-| 帧截止时间/预算 | `tick.deadlineNanos()` / `tick.workBudgetNanos(...)`（装箱 `Long`） | `tick.hasDeadline()` + `deadlineNanosOr(fb)` / `workBudgetNanosOr(now, reserve, fb)` / `expectedPresentationNanosOr(fb)` | `[main / 下一版本]` |
-| 查询 Insets 边值 | 遍历 `snapshot.types()` 累加 | `snapshot.combined(typeMask)`（直接解包 `long[]`，零中间分配） | `1.2.0`+（`main` 零中间分配加固） |
-| 蒙层收 Insets 偏移子视图 | 在 `observe` 内手写 `WeakReference<View>` + 手动基线 | `slot.applyMarginsToOwnedContainer(childView, mask)` / `applyPaddingToOwnedContainer(childView, mask)` | `[main / 下一版本]` |
-| 同步子组件激活/关闭 | 自行串联 `onStart`/`onStop`/`onAttach` 标志位 | `lifecycle.observeActive(active -> ...)` + `lifecycle.onClose(...)` + `channel.isClosed()` / `onClose(...)` | `[main / 下一版本]` |
-| Kotlin dp 与次版本判断 | `(16 as Number).toPx(ctx)`；直接读 `SDK_INT_FULL` | `16.toPx(ctx)` / `16f.toPx(res)`；`AndroidVersion.isAtLeastFull(37, 2)` | `[main / 下一版本]` |
+| 宿主绑定表（防内存泄漏） | `WeakHashMap<View, Binding>` 且 `Binding` 强引 `View` | `ViewScope.own(...)` / `ownBinding(...)` / `WindowSession.own(...)` | Central `1.2.0`+ |
+| 主线程分发器 | 每处 `new MainThreadDispatcher()` | `MainThreadDispatcher.shared()` | `1.2.3` |
+| 高频免句柄投递 | 循环逐条 `offerState` / `offerCommand` | `tryOfferState` / `tryOfferCommand`（无 `release` 稳态 `0 B/offer`）或 `Offers.submitWithoutHandles()`；`1.2.0` 复用 `Offers.submit()` / Kotlin `offers.submitBatch { ... }` | `Offers`: `1.2.0`+；`tryOffer*` / `submitWithoutHandles`: `1.2.3` |
+| 帧截止时间/预算 | `tick.deadlineNanos()` / `tick.workBudgetNanos(...)`（装箱 `Long`） | `tick.hasDeadline()` + `deadlineNanosOr(fb)` / `workBudgetNanosOr(now, reserve, fb)` / `expectedPresentationNanosOr(fb)` | `1.2.3` |
+| 查询 Insets 边值 | 遍历 `snapshot.types()` 累加 | `snapshot.combined(typeMask)`（直接解包 `long[]`，零中间分配） | `1.2.0`+（`1.2.3` 零中间分配优化） |
+| 蒙层收 Insets 偏移子视图 | 在 `observe` 内手写 `WeakReference<View>` + 手动基线 | `slot.applyMarginsToOwnedContainer(childView, mask)` / `applyPaddingToOwnedContainer(childView, mask)` | `1.2.3` |
+| 同步子组件激活/关闭 | 自行串联 `onStart`/`onStop`/`onAttach` 标志位 | `lifecycle.observeActive(active -> ...)` + `lifecycle.onClose(...)` + `channel.isClosed()` / `onClose(...)` | `1.2.3` |
+| Kotlin dp 与次版本判断 | `(16 as Number).toPx(ctx)`；直接读 `SDK_INT_FULL` | `16.toPx(ctx)` / `16f.toPx(res)`；`AndroidVersion.isAtLeastFull(37, 2)` | `1.2.3` |
 | 主题变更 | 直接 `context.getTheme().applyStyle(...)` | `resourceScope.applyStyle(styleId, force)`（自动调用 `invalidateTheme()`） | Central `1.2.0`+ |
-| API 37.2 内存预算 | 绑主线程 Looper 且把回调 `long` 当当前用量 | 传后台 `HandlerThread` Looper，`observeProcess` / `observePackage` 回调中读 `observer.snapshot().processUsageBytes`（或 `packageUsageBytes`） | `observeProcess`: `1.2.0`+；`observePackage`: `[main / 下一版本]` |
+| API 37.2 内存预算 | 绑主线程 Looper 且把回调 `long` 当当前用量 | 传后台 `HandlerThread` Looper，`observeProcess` / `observePackage` 回调中读 `observer.snapshot().processUsageBytes`（或 `packageUsageBytes`） | `observeProcess`: `1.2.0`+；`observePackage`: `1.2.3` |
 
-### 4. 线程、权限与回退铁律
+### 4. 线程、权限与回退约束
 
 1. **主线程约束**：`openWindow`、`WindowSession.open`、`scope`、`rebind`、`commit`、`close`、`newSlot`、`setPaused`、`onClose` 等均只能在 owner（主）线程调用；仅 `BoundedMailbox.offer*`、`tryOffer*`、`Offers`、`pendingStateCount`/`pendingCommandCount`/`isClosed`、`LifecycleScope.requestClose()`、`RetiringRegistry.tryAcquire/Lease` 与 `ScopedResourceLoader.prepareApk` 允许跨线程调用。
 2. **窗口权限边界**：同一 `Window` 同时只允许一个 `Permission.OWN_WINDOW` 会话；插件宿主或只读观察方必须使用 `OBSERVE` 或 `APPLY_LOCAL`。
 3. **槽位接管与释放**：`InsetsSlot.claimExclusive` 独占监听器，交还外部接管前先调用 `handOffToExternalOwner()`；`WindowCallbackLease` 与 `Registration` 均遵循幂等 `close()`。
 4. **低版本回退**：`ScopedResourceLoader.open` 在 API 27–29 返回 `Status.UNSUPPORTED` 且 `loader == null`；`MemoryBudgetObserver.observeProcess` / `observePackage` 在低于 API 37.2 时返回 `null`（其 `snapshot()` 与 `close()` 必须在注册时传入的同一 `Looper` 线程调用）。
 
-> **按需深入阅读**：完整模块坐标、双轨公开 API 签名与家族桥接说明见 [API 与模块速查](references/api-and-modules.md)；存量写法迁移对照、高频反模式、异常排障与回退方案见 [迁移对照与排障](references/migration-patterns.md)。
+> **按需深入阅读**：完整模块坐标、公开 API 签名与家族桥接说明见 [API 与模块速查](references/api-and-modules.md)；存量写法迁移对照、常见误区、异常排障与回退方案见 [迁移对照与排障](references/migration-patterns.md)。
 
 ## 第 4 阶段：验证与交付清单
 

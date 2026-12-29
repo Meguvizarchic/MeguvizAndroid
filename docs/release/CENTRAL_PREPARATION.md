@@ -6,10 +6,10 @@
 
 - **无密钥默认构建**：日常宿主验证、GitHub Release 与本地候选构建均不要求 GPG 签名密钥。
 - **按需启用签名**：仅当显式传入 `-Pmeguviz.centralPrepare=true` 时，Gradle `signing` 插件才会为 publication 签名；未开启时执行 `prepareCentralLocal` 会按预期阻塞。
-- **不可变版本约束**：`1.0.0`、`1.1.0` 与 `1.2.0` 均已发布至 Maven Central，已发布的版本号不可覆盖。准备新的发布候选时，必须同步指定新的不可变非 SNAPSHOT 版本（例如 `-Pmeguviz.releaseVersion=1.2.1`）。
+- **不可变版本约束**：`1.0.0`、`1.1.0` 与 `1.2.0` 均已发布至 Maven Central，已发布的版本号不可覆盖。当前仓库已将候选版本提升至 **`1.2.3`**（准备发布候选时可直接配合 `-Pmeguviz.releaseVersion=1.2.3` 或更新的不可变非 SNAPSHOT 版本）。
 - **编译、元数据与传递依赖声明**：
   - `android-runtime` 使用 `compileSdkMinor = 2` 编译 API 37.2 的 `MemoryBudgetApi37` 内部实现，并以运行时完整版本检查隔离；其 AAR 元数据（`aarMetadata.minCompileSdk`）保持为 `37`，消费方无需升级至 `37.2`。
-  - 当前 `main` 使用 Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0` 编译（Java 字节码目标维持 Java 17）；因 AGP 9 内置 Kotlin，四模块本地候选 POM 均声明传递依赖 `org.jetbrains.kotlin:kotlin-stdlib:2.5.0`，`android-window` 携带 Kotlin `2.5.0` 元数据。
+  - 当前 `1.2.3`（`main`）使用 Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0` 编译（Java 字节码目标维持 Java 17）；因 AGP 9 内置 Kotlin，四模块候选 POM 均声明传递依赖 `org.jetbrains.kotlin:kotlin-stdlib:2.5.0`，`android-window` 携带 Kotlin `2.5.0` 元数据。
   - POM `url` 与 `scm` 已统一指向 `https://github.com/Meguvizarchic/MeguvizAndroid`，许可证声明完整包含 `AGPLNC-3.0-Strict` 与可选 `Apache 2.0-NC`。
 - **凭据安全**：签名密钥与口令须通过安全的本机 Gradle/GPG 环境提供，禁止写入仓库文件、命令行日志或验证回执。
 

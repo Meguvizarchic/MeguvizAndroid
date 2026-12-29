@@ -2,18 +2,19 @@
 
 当前仓库已实现生命周期作用域、资源/视图作用域、窗口 Insets 与监听器所有权、`BoundedMailbox` 有界任务调度（含无句柄零分配快路径）、无锁分条 `RetiringRegistry`、可选帧预算、API 37.2 进程/包级内存预算观察与动态 APK 资源加载。
 
-## 发布与版本基线（双轨区分）
+## 发布与版本基线
 
 - **Maven Central 已发布基线（`1.0.0` / `1.1.0` / `1.2.0`）**：
   - 四个模块均已发布至 Maven Central（含 `.asc` 签名），由家族 BOM `io.github.jichuo1.meguviz:meguviz-bom:1.2.0` 统一对齐版本号，全系列零 JitPack。
   - 已发布 `1.2.0` 以 Kotlin `2.4.21` 编译，`android-window` 携带 Kotlin `2.4.0` 元数据并依赖 `kotlin-stdlib:2.4.21`（Kotlin 消费方需 `2.3+`）。
-- **当前源码 `main`（下一不可变发布版预备）**：
+- **当前仓库 / `main` 版本（`1.2.3`）**：
+  - **版本号提升**：模块发布版本已由 `1.2.0` 提升至 `1.2.3`（`build.gradle.kts`、`scripts/verification.py` 与 `samples/` 消费者校验同步更新）。
   - **工具链与依赖对齐**：Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0`、`androidx.core:1.19.1`、`androidx.appcompat:1.8.0`、`androidx.lifecycle:lifecycle-runtime:2.8.7`（lockfile 传递解析 `2.10.0`）、`androidx.fragment:1.9.1`（`libs.versions.toml` 与 `samples`），Java 字节码目标维持 Java 17 不变。
-  - **Kotlin 元数据与传递依赖**：`android-window` 现携带 Kotlin `2.5.0` 元数据（源码构建或下一发布版的 Kotlin 消费方需 Kotlin `2.4+`，推荐 `2.5.0`）；因 AGP 9 内置 Kotlin，四模块本地候选 POM 均传递引入 `kotlin-stdlib:2.5.0`。纯 Java 消费方无 Kotlin 编译器版本门槛。
+  - **Kotlin 元数据与传递依赖**：`android-window` 现携带 Kotlin `2.5.0` 元数据（`1.2.3` 的 Kotlin 消费方需 Kotlin `2.4+`，推荐 `2.5.0`）；因 AGP 9 内置 Kotlin，四模块候选 POM 均传递引入 `kotlin-stdlib:2.5.0`。纯 Java 消费方无 Kotlin 编译器版本门槛。
   - **`compileSdk` / `minSdk` 边界**：`android-runtime` 内部以 `compileSdkMinor = 2` 编译 API 37.2 `MemoryBudgetApi37` 并以运行时完整版本检查隔离，其 `aarMetadata.minCompileSdk` 仍保持 `37`、`minSdk 27`，消费方无需升级至 `37.2`。
-- **家族同版本状态**：MeguvizUI（含 `meguviz-ui-android-bridge` 与 `meguviz-ui-ref-bridge`）、MeguvizRef、MeguvizDrawable（含 `meguviz-drawable-meguviz-android`）、MeguvizHook 与 DexMeguviz 的 `1.2.0` 制品均已发布至 Maven Central；`LumenCoacervationEngine` 核心模块已发布 `io.github.jichuo1:lumen-engine:1.6.6`（`lumen-bridge-meguviz-android` 在 Central 最新已发布 `1.6.2`，源码 `main` 随 `1.6.6` 对齐，全系列零 JitPack）。
+- **家族同版本状态**：MeguvizAndroid / MeguvizDrawable / MeguvizUI 的源码发布版本已统一提升至 `1.2.3`，`LumenCoacervationEngine` 源码发布版本已提升至 `1.6.7`；在 `1.2.3` / `1.6.7` 上线 Maven Central 前，Central 上已发布的最新稳定基线仍为 Meguviz 家族 `1.2.0`（含 `meguviz-bom:1.2.0`）与 `lumen-engine:1.6.6`（`lumen-bridge-meguviz-android:1.6.2`），全系列零 JitPack。
 
-## 当前 `main` 相对 Central `1.2.0` 的增量公开 API（尚未进 Central `1.2.0`）
+## `1.2.3` 相对 Central `1.2.0` 的增量公开 API
 
 - **`android-runtime`**：
   - `LifecycleScope.onClose(Runnable)`、`LifecycleScope.observeActive(Consumer<Boolean>)`

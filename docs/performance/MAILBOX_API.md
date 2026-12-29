@@ -18,7 +18,7 @@
 | **带句柄单条提交** | `offerState(Slot, WorkToken, Runnable[, Runnable])`<br>`offerCommand(WorkToken, Runnable[, Runnable])` | `Submission`（含 `WorkHandle`） | 需要调用 `handle.cancel()` 或轮询 `handle.outcome()` 时使用 |
 | **原子多步命令批** | `offerBatch(WorkToken, List<Runnable>[, Runnable])` | `Submission` | 多个 `Runnable` 须作为单条命令整批原子入队、批内顺序执行 |
 
-> **简写重载 vs 完整 `release` 重载**：省略 `release` 的简写形式内部复用静态空操作 `NOOP_RELEASE`，与完整形式共用完全相同的归属校验、容量背压与状态机。**仅当 `action` 不持有待释放调用方资源时使用简写**；若持有原生句柄/缓冲区等必须释放的资源，务必传入线程安全且轻量的 `release`，**并在被拒收时由调用方立即自行释放**（拒收绝不触发 `release`）。
+> **简写重载 vs 完整 `release` 重载**：省略 `release` 的简写形式内部复用静态空操作 `NOOP_RELEASE`，与完整形式共用完全相同的归属校验、容量背压与状态机。**仅当 `action` 不持有待释放调用方资源时使用简写**；若持有原生句柄/缓冲区等必须释放的资源，务必传入线程安全且轻量的 `release`，**并在被拒收时由调用方立即自行释放**（拒收不会触发 `release`）。
 
 ## 二、推荐装配与多线程模式
 
@@ -43,7 +43,7 @@ if (adm != BoundedMailbox.Admission.ACCEPTED && adm != BoundedMailbox.Admission.
 // 2B. 后台线程 — 持有必须释放的外部资源（完整形式）：
 NativeHandle res = acquire();
 BoundedMailbox.Submission work = box.offerCommand(token, () -> use(res), res::release);
-if (!work.accepted()) res.release(); // 被拒收时邮箱不接管，调用方必须立即释放！
+if (!work.accepted()) res.release(); // 被拒收时邮箱不接管，调用方须立即释放
 
 // 2C. 后台生产者线程专属批量缓冲（每线程持有并复用一个 Offers）：
 BoundedMailbox.Offers offers = box.offers();
@@ -59,7 +59,7 @@ int accepted = offers.submitWithoutHandles(); // [main]（Central 1.2.0 调用 o
 | **每 key latest** | 同一 `Slot` 多次 `offerState`/`tryOfferState`：旧项转为 `SUPERSEDED` 并立即释放，仅最后接收的值被执行一次；已排队槽位原位替换不改变 drain 顺序 |
 | **command FIFO** | `offerCommand` / `tryOfferCommand` / `offerBatch` 按入队顺序执行；单生产者相对顺序严格保持，批内按序 |
 | **背压控制** | 新槽位或命令超过 `stateCapacity` / `commandCapacity` 返回 `REJECTED_CAPACITY`（零分配静态单例）；已存在 `Slot` 替换始终允许（`REPLACED`） |
-| **唤醒合并** | 任意数量并发跨线程提交仅维持一个未决唤醒（`signalPending`；10,000 次并发提交测试中 `posts == 1`）；极端抢占下的多余唤醒会早退，绝不漏唤醒也不重复请求平台帧 |
+| **唤醒合并** | 任意数量并发跨线程提交仅维持一个未决唤醒（`signalPending`；10,000 次并发提交测试中 `posts == 1`）；极端抢占下的多余唤醒会早退，不会漏唤醒也不重复请求平台帧 |
 | **资源释放与清理线程** | 每个已入队终止项的 `release` 恰好执行一次；**被替换项的 `release` 可能在生产者线程执行**，回调必须线程安全、非阻塞且不抛业务异常；被拒收项**不执行** `release` |
 | **暂停与恢复** | `setPaused(true)` 保留已入队最新状态待恢复后派发，同时将待决与在途命令终止为 `INACTIVE` 并取消待决帧 |
 | **异常与关闭** | `action` 或 `release` 抛错关闭当前邮箱、释放全部待决项并经 `ErrorSink` 上报；`close()` 释放全部待决项且不再执行 `action` |

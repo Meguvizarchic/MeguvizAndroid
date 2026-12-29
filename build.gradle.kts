@@ -7,7 +7,7 @@ plugins {
 }
 allprojects {
     group = "io.github.jichuo1.meguviz"
-    version = "1.2.0"
+    version = "1.2.3"
 }
 // Host verification used to hard-code `python` and `cmd /c gradlew.bat`, which made verifyHost
 // unrunnable on macOS/Linux. Keep the published behaviour unchanged on Windows and let other hosts
