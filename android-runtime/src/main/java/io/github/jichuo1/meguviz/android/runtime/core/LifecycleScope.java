@@ -92,7 +92,14 @@ public final class LifecycleScope implements AutoCloseable {
         boolean nowActive = isActiveUnchecked();
         if (wasActive != nowActive) notifyActiveChanged(nowActive);
     }
+    /** Advances the {@link #BINDING} epoch on the owner thread, immediately invalidating older binding tokens. */
     public void rebind() { requireOpen(); binding.invalidate(); }
+    /**
+     * Issues a {@link BindingLease} whose {@link WorkToken} tracks the selected lifecycle
+     * {@code dependencies} ({@code 0}, {@link #ATTACH}, {@link #BINDING}, or {@link #ALL}) plus
+     * any {@code extraDomains} (such as {@link io.github.jichuo1.meguviz.android.runtime.resources.ResourceState#dependencies(int)}).
+     * Owner thread only.
+     */
     public BindingLease lease(int dependencies, EpochDomain... extraDomains) {
         requireOpen();
         if ((dependencies & ~ALL) != 0) throw new IllegalArgumentException("Unknown dependencies");
@@ -111,7 +118,7 @@ public final class LifecycleScope implements AutoCloseable {
         if ((token.dependencies & ATTACH) != 0 && !attach.matchesUnchecked(token.attach)) return false;
         if ((token.dependencies & BINDING) != 0 && !binding.matchesUnchecked(token.binding)) return false;
         for (int i = 0; i < token.extraDomains.length; i++) {
-            if (!token.extraDomains[i].matches(token.extraStamps[i])) return false;
+            if (!token.extraDomains[i].matchesForOwner(owner, token.extraStamps[i])) return false;
         }
         return true;
     }
@@ -121,6 +128,12 @@ public final class LifecycleScope implements AutoCloseable {
         return isActiveUnchecked() && isCurrentUnchecked(token);
     }
 
+    /**
+     * Runs {@code callback} on the owner thread only when {@code token} is still current and this
+     * scope is active. Returns {@link CommitResult#STALE} or {@link CommitResult#INACTIVE} without
+     * running {@code callback} otherwise; if {@code callback} throws, closes this scope, reports
+     * the failure to {@link ErrorSink}, and returns {@link CommitResult#FAILED}.
+     */
     public CommitResult commit(WorkToken token, Runnable callback) {
         owner.checkOwner(); Objects.requireNonNull(callback);
         if (!isCurrentUnchecked(token)) return CommitResult.STALE;
@@ -136,6 +149,7 @@ public final class LifecycleScope implements AutoCloseable {
         }
     }
 
+    /** Takes ownership of {@code registration} on the owner thread; automatically closed during {@link #close()}. */
     public Registration own(Registration registration) {
         requireOpen(); Objects.requireNonNull(registration);
         registration.ownedBy(this);
@@ -158,6 +172,7 @@ public final class LifecycleScope implements AutoCloseable {
         registrationCount--;
     }
 
+    /** Detaches {@code registration} from this scope (if owned) and closes it on the owner thread. */
     public void release(Registration registration) {
         owner.checkOwner();
         Objects.requireNonNull(registration);
@@ -238,6 +253,11 @@ public final class LifecycleScope implements AutoCloseable {
     public int registrationCount() { owner.checkOwner(); return registrationCount; }
     public Throwable lastFailure() { return failures.last(); }
 
+    /**
+     * Thread-safe close request callable from any thread. Immediately flips {@link #admissionClosed()}
+     * to stop new leases/registrations; runs {@link #close()} inline on the owner thread or posts it
+     * to the {@link OwnerDispatcher} when called off-owner.
+     */
     public CloseRequest requestClose() {
         closeRequest.accepted = true;
         if (admissionClosed.compareAndSet(false, true)) {
@@ -258,6 +278,11 @@ public final class LifecycleScope implements AutoCloseable {
         return closeRequest;
     }
 
+    /**
+     * Closes this scope idempotently on the owner thread: closes attach/binding domains, detaches
+     * active observers, closes every owned {@link Registration}, and finally invokes the
+     * {@link #onClose(Runnable)} owner teardown hook.
+     */
     @Override public void close() {
         owner.checkOwner();
         admissionClosed.set(true);

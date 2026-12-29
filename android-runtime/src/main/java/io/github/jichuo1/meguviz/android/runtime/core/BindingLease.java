@@ -22,13 +22,16 @@ public final class BindingLease implements AutoCloseable {
         this.scope = scope;
         EpochDomain[] domains;
         EpochDomain.Stamp[] stamps;
+        java.util.Objects.requireNonNull(extra, "extraDomains");
         if (extra.length == 0) {
             domains = EMPTY_DOMAINS;
             stamps = EMPTY_STAMPS;
         } else {
             domains = extra.clone();
             stamps = new EpochDomain.Stamp[domains.length];
-            for (int i = 0; i < domains.length; i++) stamps[i] = domains[i].stamp();
+            for (int i = 0; i < domains.length; i++) {
+                stamps[i] = java.util.Objects.requireNonNull(domains[i], "extraDomain").stamp();
+            }
         }
         EpochDomain.Stamp attach = (dependencies & LifecycleScope.ATTACH) != 0 ? scope.attachStamp() : null;
         EpochDomain.Stamp binding = (dependencies & LifecycleScope.BINDING) != 0 ? scope.bindingStamp() : null;

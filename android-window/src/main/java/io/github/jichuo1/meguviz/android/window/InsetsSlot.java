@@ -13,6 +13,7 @@ import android.content.pm.ApplicationInfo;
 import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup;
+import androidx.annotation.NonNull;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsAnimationCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -36,12 +37,11 @@ public final class InsetsSlot implements AutoCloseable {
     /** Immutable dispatch snapshot; replaced wholesale whenever observers changes. */
     private volatile Observer[] observerSnapshot = EMPTY_OBSERVERS;
     private View view;
-    private boolean paddingOwned, marginsOwned;
     private Registration animation;
 
     /** Caller guarantees this listener slot is unused or has been handed over by its previous owner. */
-    public static InsetsSlot claimExclusive(ViewScope scope) {
-        scope.checkOpen(); View view = scope.view();
+    @NonNull public static InsetsSlot claimExclusive(@NonNull ViewScope scope) {
+        Objects.requireNonNull(scope, "scope").checkOpen(); View view = scope.view();
         synchronized (OWNERS) {
             WeakReference<InsetsSlot> current = OWNERS.get(view);
             if (current != null && current.get() != null) throw new IllegalStateException("Insets listener slot already owned");
@@ -83,7 +83,7 @@ public final class InsetsSlot implements AutoCloseable {
     }
 
     private void dispatchSnapshot(WindowInsetsCompat insets) {
-        if (view == null || scope.lifecycle().admissionClosed() || !scope.parentAdmissionOpen()) return;
+        if (insets == null || view == null || scope.lifecycle().admissionClosed() || !scope.parentAdmissionOpen()) return;
         Observer[] snapshotObservers = observerSnapshot;
         if (snapshotObservers.length == 0) return;
         InsetsSnapshot snapshot = InsetsSnapshot.copy(insets, Build.VERSION.SDK_INT, hostTargetSdk);
@@ -99,7 +99,7 @@ public final class InsetsSlot implements AutoCloseable {
     }
 
     /** Caller also transfers ownership of the animation callback's setter-only slot. */
-    public Registration enableAnimationUpdatesInOwnedSlot() {
+    @NonNull public Registration enableAnimationUpdatesInOwnedSlot() {
         requireOpen(); if (animation != null) throw new IllegalStateException("Animation callback already owned");
         View target = view;
         ViewCompat.setWindowInsetsAnimationCallback(target,
@@ -110,28 +110,73 @@ public final class InsetsSlot implements AutoCloseable {
                     }
                 });
         animation = new Registration(scope.dispatcher(), () -> {
-            ViewCompat.setWindowInsetsAnimationCallback(target, null); animation = null;
+            animation = null;
+            ViewCompat.setWindowInsetsAnimationCallback(target, null);
         });
         return animation;
     }
 
-    public Registration observe(Consumer<InsetsSnapshot> callback) {
+    /**
+     * Subscribes to copied {@link InsetsSnapshot} updates on the owner thread. Prefer querying
+     * {@link InsetsSnapshot#combined(int)} inside {@code callback} to avoid materializing all types.
+     * Closing the returned {@link Registration} unregisters only this observer.
+     */
+    @NonNull public Registration observe(@NonNull Consumer<InsetsSnapshot> callback) {
         requireOpen(); Observer entry = new Observer(Objects.requireNonNull(callback)); observers.add(entry);
         refreshSnapshot();
         return new Registration(scope.dispatcher(), () -> { entry.callback = null; observers.remove(entry); refreshSnapshot(); });
     }
 
-    public LocalLayout applyPaddingToOwnedContainer(int typeMask) { return applyLayout(typeMask, false); }
-    public LocalLayout applyMarginsToOwnedContainer(int typeMask) { return applyLayout(typeMask, true); }
+    /**
+     * Applies insets matching {@code typeMask} to this slot's owned view padding with RTL mapping
+     * and baseline restoration on {@link LocalLayout#close()}. Requires at least
+     * {@link WindowSession.Permission#APPLY_LOCAL}.
+     */
+    @NonNull public LocalLayout applyPaddingToOwnedContainer(int typeMask) {
+        requireOpen();
+        return applyLayout(view, typeMask, false);
+    }
 
-    private LocalLayout applyLayout(int typeMask, boolean margins) {
-        requireOpen(); scope.session().requirePermission(WindowSession.Permission.APPLY_LOCAL);
+    /**
+     * Applies insets observed on this slot to an owned child/target container's padding, preserving
+     * baseline restoration and mutual exclusion per {@code (target, property)}.
+     */
+    @NonNull public LocalLayout applyPaddingToOwnedContainer(@NonNull View target, int typeMask) {
+        requireOpen();
+        return applyLayout(Objects.requireNonNull(target, "target"), typeMask, false);
+    }
+
+    /**
+     * Applies insets matching {@code typeMask} to this slot's owned view margins (requires
+     * {@link ViewGroup.MarginLayoutParams}) with RTL mapping and baseline restoration on
+     * {@link LocalLayout#close()}. Requires at least {@link WindowSession.Permission#APPLY_LOCAL}.
+     */
+    @NonNull public LocalLayout applyMarginsToOwnedContainer(int typeMask) {
+        requireOpen();
+        return applyLayout(view, typeMask, true);
+    }
+
+    /**
+     * Applies insets observed on this slot to an owned child/target container's margins (for
+     * example receiving insets on a full-screen scrim frame while offsetting its inner card),
+     * preserving baseline restoration and mutual exclusion per {@code (target, property)}.
+     */
+    @NonNull public LocalLayout applyMarginsToOwnedContainer(@NonNull View target, int typeMask) {
+        requireOpen();
+        return applyLayout(Objects.requireNonNull(target, "target"), typeMask, true);
+    }
+
+    private LocalLayout applyLayout(View target, int typeMask, boolean margins) {
+        scope.session().requirePermission(WindowSession.Permission.APPLY_LOCAL);
         if (typeMask == 0 || (typeMask & ~InsetsSnapshot.SUPPORTED_TYPES) != 0)
             throw new IllegalArgumentException("Unsupported inset types");
-        if (margins ? marginsOwned : paddingOwned) throw new IllegalStateException("Layout property already owned");
-        LocalLayout result = new LocalLayout(typeMask, margins);
-        if (margins) marginsOwned = true; else paddingOwned = true;
-        return result;
+        for (int i = 0, size = observers.size(); i < size; i++) {
+            LocalLayout existing = observers.get(i).layout;
+            if (existing != null && existing.target == target && existing.margins == margins) {
+                throw new IllegalStateException("Layout property already owned");
+            }
+        }
+        return new LocalLayout(target, typeMask, margins);
     }
 
     private void requireOpen() { scope.checkOpen(); if (view == null) throw new IllegalStateException("Insets slot closed: its view was released (the slot, its view scope or its window session is closed), so the call is refused. Open a new slot from a live scope."); }
@@ -148,13 +193,13 @@ public final class InsetsSlot implements AutoCloseable {
             releasing.add(animation);
         }
         for (int i = 0, size = observers.size(); i < size; i++) {
-            AutoCloseable layout = observers.get(i).layout;
+            LocalLayout layout = observers.get(i).layout;
             if (layout != null) {
                 if (releasing == null) releasing = new ArrayList<>();
                 releasing.add(layout);
             }
         }
-        // LocalLayout needs its view until it has conditionally restored its writes.
+        // LocalLayout needs its target view until it has conditionally restored its writes.
         try { if (releasing != null) Cleanup.closeAll(releasing); }
         finally {
             view = null;
@@ -178,7 +223,7 @@ public final class InsetsSlot implements AutoCloseable {
 
     private static final class Observer {
         Consumer<InsetsSnapshot> callback;
-        AutoCloseable layout;
+        LocalLayout layout;
         Observer(Consumer<InsetsSnapshot> callback) { this.callback = callback; }
     }
 
@@ -186,90 +231,89 @@ public final class InsetsSlot implements AutoCloseable {
         private final boolean margins;
         private final InsetsBaseline baseline;
         private final Observer observer;
+        private View target;
         private InsetsValue initialBaseline;
         private int baselineLayoutDirection;
-        private boolean baselineResolved;
         private boolean baselineRelative;
         private boolean appliedOnce;
         private boolean closed;
 
-        private LocalLayout(int mask, boolean margins) {
+        private LocalLayout(View target, int mask, boolean margins) {
+            this.target = target;
             this.margins = margins;
-            InsetsValue initial = read();
+            InsetsValue initial = read(target);
             baseline = new InsetsBaseline(initial);
-            recordBaselineOrigin(initial);
+            recordBaselineOrigin(target, initial);
             observer = new Observer(snapshot -> {
-                InsetsValue current = read();
-                if (!appliedOnce && !baselineResolved && !baselineRelative && view.isLayoutDirectionResolved()) {
-                    baselineResolved = true;
-                    int direction = view.getLayoutDirection();
+                View ownedTarget = this.target;
+                if (ownedTarget == null) return;
+                InsetsValue current = read(ownedTarget);
+                if (!appliedOnce && !baselineRelative && ownedTarget.isLayoutDirectionResolved()) {
+                    int direction = ownedTarget.getLayoutDirection();
                     if (direction != baselineLayoutDirection && isHorizontalFlip(current, initialBaseline)) {
                         baselineLayoutDirection = direction;
                         initialBaseline = current;
                         baseline.rebase(current);
                     }
                 }
-                InsetsValue next = baseline.apply(current, toRelative(snapshot.combined(mask)));
+                InsetsValue next = baseline.apply(current, toRelative(ownedTarget, snapshot.combined(mask)));
                 appliedOnce = true;
-                if (!current.equals(next)) write(next);
+                if (!current.equals(next)) write(ownedTarget, next);
             });
             observer.layout = this; observers.add(observer);
             refreshSnapshot();
         }
 
-        private void recordBaselineOrigin(InsetsValue origin) {
+        private void recordBaselineOrigin(View ownedTarget, InsetsValue origin) {
             initialBaseline = origin;
-            baselineLayoutDirection = view.getLayoutDirection();
-            baselineResolved = view.isLayoutDirectionResolved();
+            baselineLayoutDirection = ownedTarget.getLayoutDirection();
             baselineRelative = margins
-                    ? ((ViewGroup.MarginLayoutParams) view.getLayoutParams()).isMarginRelative()
-                    : view.isPaddingRelative();
+                    ? ((ViewGroup.MarginLayoutParams) ownedTarget.getLayoutParams()).isMarginRelative()
+                    : ownedTarget.isPaddingRelative();
             appliedOnce = false;
         }
 
         /** Current padding/margin is the new baseline, not a delta from the last insets. */
         public void rebaseBaseline() {
-            requireOpen(); if (closed) throw new IllegalStateException("Layout lease closed");
-            InsetsValue next = read();
+            requireOpen(); if (closed || target == null) throw new IllegalStateException("Layout lease closed");
+            InsetsValue next = read(target);
             baseline.rebase(next);
-            recordBaselineOrigin(next);
+            recordBaselineOrigin(target, next);
         }
 
-        private InsetsValue toRelative(InsetsValue physical) {
-            return view.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+        private InsetsValue toRelative(View ownedTarget, InsetsValue physical) {
+            return ownedTarget.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
                     ? new InsetsValue(physical.right, physical.top, physical.left, physical.bottom) : physical;
         }
 
-        private InsetsValue read() {
+        private InsetsValue read(View ownedTarget) {
             if (margins) {
-                if (!(view.getLayoutParams() instanceof ViewGroup.MarginLayoutParams))
+                if (!(ownedTarget.getLayoutParams() instanceof ViewGroup.MarginLayoutParams))
                     throw new IllegalStateException("Owned container needs MarginLayoutParams");
-                ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) view.getLayoutParams();
+                ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) ownedTarget.getLayoutParams();
                 return new InsetsValue(lp.getMarginStart(), lp.topMargin, lp.getMarginEnd(), lp.bottomMargin);
             }
-            return new InsetsValue(view.getPaddingStart(), view.getPaddingTop(), view.getPaddingEnd(), view.getPaddingBottom());
+            return new InsetsValue(ownedTarget.getPaddingStart(), ownedTarget.getPaddingTop(), ownedTarget.getPaddingEnd(), ownedTarget.getPaddingBottom());
         }
 
-        private void write(InsetsValue edges) {
+        private void write(View ownedTarget, InsetsValue edges) {
             if (margins) {
-                ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) view.getLayoutParams();
+                ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) ownedTarget.getLayoutParams();
                 lp.setMarginStart(edges.left); lp.topMargin = edges.top; lp.setMarginEnd(edges.right); lp.bottomMargin = edges.bottom;
-                view.setLayoutParams(lp);
-            } else view.setPaddingRelative(edges.left, edges.top, edges.right, edges.bottom);
+                ownedTarget.setLayoutParams(lp);
+            } else ownedTarget.setPaddingRelative(edges.left, edges.top, edges.right, edges.bottom);
         }
 
         @Override public void close() {
             scope.dispatcher().checkOwner(); if (closed) return; closed = true;
             observer.callback = null; observer.layout = null; observers.remove(observer);
             refreshSnapshot();
-            try {
-                if (view != null && (!margins || view.getLayoutParams() instanceof ViewGroup.MarginLayoutParams)) {
-                    InsetsValue current = read();
-                    InsetsValue restore = baseline.restoreIfOwned(current);
-                    if (!current.equals(restore)) write(restore);
-                }
-            } finally {
-                if (margins) marginsOwned = false; else paddingOwned = false;
+            View ownedTarget = target;
+            target = null;
+            if (ownedTarget != null && (!margins || ownedTarget.getLayoutParams() instanceof ViewGroup.MarginLayoutParams)) {
+                InsetsValue current = read(ownedTarget);
+                InsetsValue restore = baseline.restoreIfOwned(current);
+                if (!current.equals(restore)) write(ownedTarget, restore);
             }
         }
     }

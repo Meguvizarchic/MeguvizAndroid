@@ -28,7 +28,7 @@
  *
  * Method limits: one HotSpot JVM, a zero-wait frame source, no ABBA interleave, no p95/bootstrap CI
  * and no raw-output file. This is a directional probe for picking candidates; any number quoted as
- * a result needs an ABAB interleave over multiple processes with raw output saved to docs/perf.
+ * a result needs an ABAB interleave over multiple processes with raw output saved to docs/performance.
  *
  * Reproduce (JDK 21+):
  *   javac -d out <android-runtime core sources/*.java> MailboxOffersBenchmark.java

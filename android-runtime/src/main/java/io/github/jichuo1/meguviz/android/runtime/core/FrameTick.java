@@ -13,6 +13,7 @@ public final class FrameTick {
     private final long sequence;
     private final long frameTimeNanos;
     private final boolean hasDeadline;
+    private final boolean hasPresentation;
     private final long deadlineNanos;
     private final long expectedPresentationNanos;
 
@@ -20,14 +21,16 @@ public final class FrameTick {
         this.sequence = sequence;
         this.frameTimeNanos = frameTimeNanos;
         this.hasDeadline = deadlineNanos != null;
+        this.hasPresentation = expectedPresentationNanos != null;
         this.deadlineNanos = this.hasDeadline ? deadlineNanos : 0L;
-        this.expectedPresentationNanos = expectedPresentationNanos != null ? expectedPresentationNanos : 0L;
+        this.expectedPresentationNanos = this.hasPresentation ? expectedPresentationNanos : 0L;
     }
 
     FrameTick(long sequence, long frameTimeNanos, boolean hasDeadline, long deadlineNanos, long expectedPresentationNanos) {
         this.sequence = sequence;
         this.frameTimeNanos = frameTimeNanos;
         this.hasDeadline = hasDeadline;
+        this.hasPresentation = hasDeadline;
         this.deadlineNanos = hasDeadline ? deadlineNanos : 0L;
         this.expectedPresentationNanos = hasDeadline ? expectedPresentationNanos : 0L;
     }
@@ -38,17 +41,43 @@ public final class FrameTick {
     public boolean hasDeadline() { return hasDeadline; }
     /** Unboxed deadline in nanoseconds, or {@code fallback} when no platform deadline was supplied. */
     public long deadlineNanosOr(long fallback) { return hasDeadline ? deadlineNanos : fallback; }
+    /** Unboxed expected presentation time in nanoseconds, or {@code fallback} when unavailable. */
+    public long expectedPresentationNanosOr(long fallback) { return hasPresentation ? expectedPresentationNanos : fallback; }
+    /**
+     * Boxed platform deadline in nanoseconds, or {@code null} when unknown. On per-frame hot paths
+     * prefer {@link #hasDeadline()} and {@link #deadlineNanosOr(long)} to avoid {@link Long} boxing.
+     */
     public Long deadlineNanos() { return hasDeadline ? deadlineNanos : null; }
-    public Long expectedPresentationNanos() { return hasDeadline ? expectedPresentationNanos : null; }
+    /**
+     * Boxed expected presentation time in nanoseconds, or {@code null} when unavailable. On
+     * per-frame hot paths prefer {@link #expectedPresentationNanosOr(long)} to avoid {@link Long} boxing.
+     */
+    public Long expectedPresentationNanos() { return hasPresentation ? expectedPresentationNanos : null; }
+    /** {@code "platform-vsync"} when a usable platform deadline is present, otherwise {@code "unknown"}. */
     public String budgetSource() { return hasDeadline ? "platform-vsync" : "unknown"; }
-    /** Safe advisory budget with an explicit positive reservation for platform work, or null if unknown. */
+
+    /**
+     * Unboxed advisory work budget with an explicit positive reservation for platform work, or
+     * {@code fallback} when no platform deadline was supplied. Preferred over
+     * {@link #workBudgetNanos(long, long)} on per-frame hot paths to avoid {@link Long} boxing.
+     */
+    public long workBudgetNanosOr(long nowNanos, long reserveNanos, long fallback) {
+        if (reserveNanos <= 0) throw new IllegalArgumentException("Positive platform reservation required");
+        if (!hasDeadline) return fallback;
+        if (deadlineNanos <= nowNanos) return 0L;
+        long remaining = deadlineNanos - nowNanos;
+        if (remaining < 0L) remaining = Long.MAX_VALUE;
+        return remaining <= reserveNanos ? 0L : remaining - reserveNanos;
+    }
+
+    /**
+     * Safe advisory budget with an explicit positive reservation for platform work, or {@code null}
+     * if unknown. On per-frame hot paths prefer {@link #workBudgetNanosOr(long, long, long)} to
+     * avoid {@link Long} boxing.
+     */
     public Long workBudgetNanos(long nowNanos, long reserveNanos) {
         if (reserveNanos <= 0) throw new IllegalArgumentException("Positive platform reservation required");
         if (!hasDeadline) return null;
-        if (deadlineNanos <= nowNanos) return 0L;
-        long remaining;
-        try { remaining = Math.subtractExact(deadlineNanos, nowNanos); }
-        catch (ArithmeticException overflow) { remaining = Long.MAX_VALUE; }
-        return remaining <= reserveNanos ? 0L : remaining - reserveNanos;
+        return workBudgetNanosOr(nowNanos, reserveNanos, 0L);
     }
 }

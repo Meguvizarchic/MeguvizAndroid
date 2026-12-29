@@ -11,6 +11,7 @@ package io.github.jichuo1.meguviz.android.lifecycle;
 import android.app.Activity;
 import android.os.Looper;
 import android.view.Window;
+import androidx.annotation.NonNull;
 import androidx.fragment.app.Fragment;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleEventObserver;
@@ -31,7 +32,7 @@ public final class LifecycleAdapters {
      * {@link #openWindow(Activity, String, WindowSession.Permission)} with the Activity's package name
      * as the resource namespace.
      */
-    public static <A extends Activity & LifecycleOwner> WindowSession openWindow(A activity, WindowSession.Permission permission) {
+    @NonNull public static <A extends Activity & LifecycleOwner> WindowSession openWindow(@NonNull A activity, @NonNull WindowSession.Permission permission) {
         return openWindow(activity, Objects.requireNonNull(activity, "activity").getPackageName(), permission);
     }
 
@@ -45,7 +46,7 @@ public final class LifecycleAdapters {
      * <p>Owner (main) thread only. An already destroyed Activity is refused before anything is opened,
      * instead of handing back a session that is already closed.</p>
      */
-    public static <A extends Activity & LifecycleOwner> WindowSession openWindow(A activity, String namespace, WindowSession.Permission permission) {
+    @NonNull public static <A extends Activity & LifecycleOwner> WindowSession openWindow(@NonNull A activity, @NonNull String namespace, @NonNull WindowSession.Permission permission) {
         Objects.requireNonNull(activity, "activity");
         if (Looper.myLooper() != Looper.getMainLooper()) {
             throw new IllegalStateException("Main thread required: LifecycleAdapters.openWindow() may only be called on the main thread.");
@@ -63,7 +64,15 @@ public final class LifecycleAdapters {
         return session;
     }
 
-    public static Registration bindWindow(LifecycleOwner owner, WindowSession session) {
+    /**
+     * Binds an open {@link WindowSession} to an AndroidX {@link LifecycleOwner}: start/stop follow
+     * {@code STARTED} state transitions and {@code ON_DESTROY} synchronously closes the session.
+     *
+     * <p>Owner thread only. If {@code owner} is already {@code DESTROYED}, the session is closed
+     * immediately and an already-closed {@link Registration} is returned. Closing the returned
+     * registration detaches the observer and marks the session stopped while admission stays open.</p>
+     */
+    @NonNull public static Registration bindWindow(@NonNull LifecycleOwner owner, @NonNull WindowSession session) {
         Objects.requireNonNull(session, "session");
         session.dispatcher().checkOwner();
         Objects.requireNonNull(owner, "owner");
@@ -77,11 +86,21 @@ public final class LifecycleAdapters {
         });
     }
 
-    public static Registration bindViewOwner(LifecycleOwner viewOwner, ViewScope scope) {
+    /**
+     * Binds a {@link ViewScope} to a view-scoped {@link LifecycleOwner} (typically a Fragment's
+     * {@code viewLifecycleOwner}): {@link ViewScope#setOwnerStarted(boolean)} tracks {@code STARTED}
+     * state and {@code ON_DESTROY} closes only this {@link ViewScope} without closing its parent
+     * {@link WindowSession}.
+     *
+     * <p>Owner thread only. If {@code viewOwner} is already {@code DESTROYED}, the scope is closed
+     * immediately and an already-closed {@link Registration} is returned.</p>
+     */
+    @NonNull public static Registration bindViewOwner(@NonNull LifecycleOwner viewOwner, @NonNull ViewScope scope) {
         Objects.requireNonNull(scope, "scope");
         scope.dispatcher().checkOwner();
         Objects.requireNonNull(viewOwner, "viewOwner");
         Lifecycle lifecycle = viewOwner.getLifecycle();
+        // Check DESTROYED before scope.session(), which throws if scope is already closed.
         if (lifecycle.getCurrentState() == Lifecycle.State.DESTROYED) {
             scope.close();
             Registration empty = new Registration(scope.dispatcher(), () -> { });
@@ -101,8 +120,15 @@ public final class LifecycleAdapters {
         });
     }
 
-    /** Call after onCreateView; the Fragment's own lifetime is deliberately not used. */
-    public static Registration bindFragmentView(Fragment fragment, ViewScope scope) {
+    /**
+     * Binds a {@link ViewScope} to {@code fragment.getViewLifecycleOwner()}.
+     *
+     * <p>Must be called on the owner (main) thread between {@code onCreateView} and
+     * {@code onDestroyView} (calling outside that window throws {@link IllegalStateException} from
+     * {@code getViewLifecycleOwner()}). The Fragment's own lifecycle is deliberately not used so
+     * back-stack view destruction always closes view-owned work.</p>
+     */
+    @NonNull public static Registration bindFragmentView(@NonNull Fragment fragment, @NonNull ViewScope scope) {
         return bindViewOwner(Objects.requireNonNull(fragment, "fragment").getViewLifecycleOwner(), scope);
     }
 
@@ -115,9 +141,14 @@ public final class LifecycleAdapters {
             return empty;
         }
         LifecycleEventObserver observer = (source, event) -> {
+            // Always close synchronously on ON_DESTROY even if a background requestClose() already
+            // flipped admissionClosed() ahead of the posted main-thread close callback.
+            if (event == Lifecycle.Event.ON_DESTROY) {
+                target.close();
+                return;
+            }
             if (targetLifecycle.admissionClosed()) return;
-            if (event == Lifecycle.Event.ON_DESTROY) target.close();
-            else if (target.admissionOpen()) {
+            if (target.admissionOpen()) {
                 target.setStarted(source.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.STARTED));
             }
         };

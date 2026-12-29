@@ -59,13 +59,13 @@ configure<PublishingExtension> {
             pom {
                 name.set(artifactId)
                 description.set("MVX-1 scoped Android lifecycle, resources and scheduling.")
-                url.set("https://github.com/jichuo1/MeguvizAndroid")
+                url.set("https://github.com/Meguvizarchic/MeguvizAndroid")
                 licenses { license { name.set("AGPL-3.0 + NO CLAUDE Strict License (AGPLNC-3.0-Strict)"); url.set("https://github.com/Meguvizarchic/MeguvizAndroid/blob/main/LICENSE"); distribution.set("repo") }; license { name.set("Apache 2.0-NC License"); url.set("https://github.com/Meguvizarchic/MeguvizAndroid/blob/main/LICENSE-APACHENC"); distribution.set("repo") } }
                 developers { developer { id.set("jichuo1"); name.set("jichuo1") } }
                 scm {
-                    url.set("https://github.com/jichuo1/MeguvizAndroid")
-                    connection.set("scm:git:https://github.com/jichuo1/MeguvizAndroid.git")
-                    developerConnection.set("scm:git:ssh://git@github.com/jichuo1/MeguvizAndroid.git")
+                    url.set("https://github.com/Meguvizarchic/MeguvizAndroid")
+                    connection.set("scm:git:https://github.com/Meguvizarchic/MeguvizAndroid.git")
+                    developerConnection.set("scm:git:ssh://git@github.com/Meguvizarchic/MeguvizAndroid.git")
                 }
             }
             artifact(jvmApiReferenceJar)

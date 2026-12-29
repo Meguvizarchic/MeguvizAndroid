@@ -1,6 +1,6 @@
 # P2 帧预算策略实际生效对照：采样前方案
 
-独立工程以本次 host 已验证的 Android runtime AAR 为唯一被测实现；默认生产驱动和现有基准、手机候选均不修改。APK、测试 APK、安装回读、源码、AAR 和 host 回执均按 SHA 绑定。此文件在本探针构建和采样之前保存。
+独立工程以本次 host 已验证的 Android runtime AAR 为唯一被测实现；本探针本身不修改库默认配置或现有基准（注：生产侧 `WindowSession.open` 现已默认接入 `BudgetFrameDriver(owner, true)`，本探针显式构造关闭/开启双组对照）。APK、测试 APK、安装回读、源码、AAR 和 host 回执均按 SHA 绑定。此文件在本探针构建和采样之前保存。
 
 ## 工作和策略
 

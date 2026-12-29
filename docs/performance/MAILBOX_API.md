@@ -1,74 +1,91 @@
-# BoundedMailbox API（有界多线程邮箱）
+# BoundedMailbox 完整契约与多线程快路径手册
 
-`android-runtime` 的 `BoundedMailbox` 是**有界、多生产者**的 latest-state + FIFO-command 邮箱，也是核心跨线程交接点，不引入额外执行器或无界队列。任意线程可直接调用 `offer*` 提交任务，owner 线程负责帧调度、drain 与生命周期管理。
+`android-runtime` 的 `BoundedMailbox` 是**有界、多生产者**的 latest-state + FIFO-command 邮箱，也是核心跨线程交接点，无需在其外层再包装线程池或无界异步队列。任意线程可直接调用 `offer*` / `tryOffer*` / 生产者独占 `Offers` 提交任务；owner 线程负责帧调度、drain 与生命周期管理。
 
-- 实现：`android-runtime/src/main/java/io/github/jichuo1/meguviz/android/runtime/core/BoundedMailbox.java`
-- 令牌与生命周期：`WorkToken.java`、`LifecycleScope.java`
-- 帧调度：`FrameScheduler.java`
-- 多生产者用法与契约：`docs/performance/MULTITHREADED_MAILBOX.md`
+- 源码实现：`android-runtime/src/main/java/io/github/jichuo1/meguviz/android/runtime/core/BoundedMailbox.java`
+- 可编译多线程示例：`android-runtime/src/test/java/io/github/jichuo1/meguviz/android/runtime/core/MailboxBackgroundProducerExampleTest.java`
+- 分配演进与基准数据：[MAILBOX_ALLOCATION.md](MAILBOX_ALLOCATION.md) · [RUNTIME_FAST_PATHS.md](RUNTIME_FAST_PATHS.md)
+- 模块独立性：该能力纯属 `android-runtime`（零 AndroidX 依赖），不依赖 `MeguvizUI` 或其他桥接库。
 
-## 提交入口
+## 一、提交入口选型（按需选择分配成本最低的路径）
 
-每个入口都提供**完整形式**（带 `release` 清理回调）与**简写形式**（省略 `release`：`offerState` 为 3 参，`offerCommand` / `offerBatch` 为 2 参）。简写形式内部复用共享静态空操作 `NOOP_RELEASE`，与完整形式共用同一接收校验与终止释放路径。
+> 标注 **`[main]`** 的无句柄快路径为当前源码新增，尚未包含在已发布 Maven Central `1.2.0` 中。
 
-| 入口 | 完整形式 | 简写形式 | 语义 |
+| 入口类别 | 签名 | 返回值 | 适用场景 |
 | --- | --- | --- | --- |
-| 状态 | `offerState(Slot, WorkToken, Runnable, Runnable)` | `offerState(Slot, WorkToken, Runnable)` | 同 `Slot` 合并为最新值，旧项状态转为 `SUPERSEDED` |
-| 命令 | `offerCommand(WorkToken, Runnable, Runnable)` | `offerCommand(WorkToken, Runnable)` | FIFO，按接收顺序执行 |
-| 批量 | `offerBatch(WorkToken, List<Runnable>, Runnable)` | `offerBatch(WorkToken, List<Runnable>)` | 整批原子入队、批内按序；入队时快照列表 |
+| **无句柄快路径（推荐） `[main]`** | `tryOfferState(Slot, WorkToken, Runnable[, Runnable])`<br>`tryOfferCommand(WorkToken, Runnable[, Runnable])` | `Admission` | 无需逐条取消/查询 `WorkHandle` 的绝大多数高频提交；**无 `release` 简写重载复用内部节点，JVM 与 ART 均达 `0 B/offer`** |
+| **生产者独占批提交（推荐）** | `Offers offers = box.offers();`<br>`offers.state(...).command(...).submit()`（或 `submitWithoutHandles()` **`[main]`**；Kotlin 用 `offers.submitBatch { ... }`） | `int`（接收计数） | 单次加锁无交错提交多项，不分配 `Submission`；配合 `submitWithoutHandles()` `[main]` 可进一步复用无 `release` 节点 |
+| **带句柄单条提交** | `offerState(Slot, WorkToken, Runnable[, Runnable])`<br>`offerCommand(WorkToken, Runnable[, Runnable])` | `Submission`（含 `WorkHandle`） | 需要调用 `handle.cancel()` 或轮询 `handle.outcome()` 时使用 |
+| **原子多步命令批** | `offerBatch(WorkToken, List<Runnable>[, Runnable])` | `Submission` | 多个 `Runnable` 须作为单条命令整批原子入队、批内顺序执行 |
+
+> **简写重载 vs 完整 `release` 重载**：省略 `release` 的简写形式内部复用静态空操作 `NOOP_RELEASE`，与完整形式共用完全相同的归属校验、容量背压与状态机。**仅当 `action` 不持有待释放调用方资源时使用简写**；若持有原生句柄/缓冲区等必须释放的资源，务必传入线程安全且轻量的 `release`，**并在被拒收时由调用方立即自行释放**（拒收绝不触发 `release`）。
+
+## 二、推荐装配与多线程模式
 
 ```java
-// 简写：action 不持有需显式释放的调用方资源时使用。必须检查返回的 Submission。
-Submission state = box.offerState(slot, token, () -> applyLatest(value));
-if (!state.accepted()) {
-    // REJECTED_CAPACITY（背压）/ REJECTED_CLOSED / UNSUPPORTED（slot 不属于该邮箱）
+// 1. owner（主）线程：使用共享主线程分发器与默认帧预算驱动装配
+OwnerDispatcher owner = MainThreadDispatcher.shared(); // [main]（Central 1.2.0 用 new MainThreadDispatcher()）
+FrameScheduler scheduler = new FrameScheduler(owner, new BudgetFrameDriver(owner, true), errors, 64);
+LifecycleScope scope = new LifecycleScope(owner, errors);
+scope.setAttached(true);
+scope.setStarted(true);
+final WorkToken token = scope.lease(LifecycleScope.ALL).token();
+BoundedMailbox box = new BoundedMailbox(scope, scheduler, errors, 64, 1024, 512);
+BoundedMailbox.Slot slot = box.newSlot(); // newSlot() 只能在 owner 线程创建
+
+// 2A. 后台线程 — 无自持资源、无需 WorkHandle（[main] 零分配首选）：
+BoundedMailbox.Admission adm = box.tryOfferState(slot, token, () -> applyLatest(value));
+if (adm != BoundedMailbox.Admission.ACCEPTED && adm != BoundedMailbox.Admission.REPLACED) {
+    // REJECTED_CAPACITY（背压） / REJECTED_CLOSED / UNSUPPORTED
     return;
 }
 
-Submission command = box.offerCommand(token, () -> runInOrder());
-if (!command.accepted()) {
-    return;
-}
+// 2B. 后台线程 — 持有必须释放的外部资源（完整形式）：
+NativeHandle res = acquire();
+BoundedMailbox.Submission work = box.offerCommand(token, () -> use(res), res::release);
+if (!work.accepted()) res.release(); // 被拒收时邮箱不接管，调用方必须立即释放！
 
-Submission batch = box.offerBatch(token, Arrays.asList(a, b, c));
-if (!batch.accepted()) {
-    return;
-}
-
-// 完整形式：action 持有必须释放的资源时使用。被拒收时邮箱不接管该项，release 不会执行，
-// 调用方必须立即自行释放。
-NativeHandle handle = acquire();
-Submission work = box.offerCommand(token, () -> use(handle), handle::release);
-if (!work.accepted()) handle.release();
+// 2C. 后台生产者线程专属批量缓冲（每线程持有并复用一个 Offers）：
+BoundedMailbox.Offers offers = box.offers();
+offers.state(slot, token, () -> applyLatest(value))
+      .command(token, () -> logApplied());
+int accepted = offers.submitWithoutHandles(); // [main]（Central 1.2.0 调用 offers.submit()）
 ```
 
-`Submission` 提供 `admission()`（`ACCEPTED` / `REPLACED` / `REJECTED_CAPACITY` / `REJECTED_CLOSED` / `UNSUPPORTED`）与 `handle()`（用于查询 `Outcome` 与调用 `cancel()`），简写形式同样完整返回这些状态。需要一次无交错地提交多项状态/命令时，可使用生产者线程专属的 `BoundedMailbox.Offers`（Kotlin 端可通过 `offers.submitBatch { ... }` 内联调用）。
-
-## 行为语义
+## 三、核心契约与线程边界
 
 | 性质 | 行为 |
 | --- | --- |
-| 每 key latest | 同一 `Slot` 多次 `offerState`：旧项 `SUPERSEDED` 并立即释放，仅最后接收的值被执行一次 |
-| command FIFO | `offerCommand` / `offerBatch` 按入队顺序执行；单生产者的相对顺序严格保持，批内按序 |
-| 背压控制 | 新 key 或命令超过 `stateCapacity` / `commandCapacity` 返回 `REJECTED_CAPACITY`；已存在 key 的替换始终允许（`REPLACED`） |
-| 唤醒合并 | 任意数量跨线程提交仅维持一个未决唤醒（`signalPending`）；极端抢占下多余唤醒会早退，不漏项也不重复请求平台帧 |
-| 资源释放 | 每个已入队终止项的 `release` 恰好执行一次；简写使用空操作不产生外部副作用 |
-| 异常隔离 | `action` 抛出异常时该项标为 `FAILED`、邮箱关闭并释放其余待决项，错误经 `ErrorSink` 上报 |
-| 关闭清理 | owner 线程 `close()` 释放全部待决跨线程工作且不再执行其 `action` |
-| 令牌失效 | `WorkToken` 过期（rebind / attach 失效）后项转为 `STALE`，`action` 不执行 |
-| 所有权校验 | 非法 `Slot` / `WorkToken` 返回 `UNSUPPORTED` 且不转移所有权；`newSlot()` 仅限 owner 线程 |
+| **每 key latest** | 同一 `Slot` 多次 `offerState`/`tryOfferState`：旧项转为 `SUPERSEDED` 并立即释放，仅最后接收的值被执行一次；已排队槽位原位替换不改变 drain 顺序 |
+| **command FIFO** | `offerCommand` / `tryOfferCommand` / `offerBatch` 按入队顺序执行；单生产者相对顺序严格保持，批内按序 |
+| **背压控制** | 新槽位或命令超过 `stateCapacity` / `commandCapacity` 返回 `REJECTED_CAPACITY`（零分配静态单例）；已存在 `Slot` 替换始终允许（`REPLACED`） |
+| **唤醒合并** | 任意数量并发跨线程提交仅维持一个未决唤醒（`signalPending`；10,000 次并发提交测试中 `posts == 1`）；极端抢占下的多余唤醒会早退，绝不漏唤醒也不重复请求平台帧 |
+| **资源释放与清理线程** | 每个已入队终止项的 `release` 恰好执行一次；**被替换项的 `release` 可能在生产者线程执行**，回调必须线程安全、非阻塞且不抛业务异常；被拒收项**不执行** `release` |
+| **暂停与恢复** | `setPaused(true)` 保留已入队最新状态待恢复后派发，同时将待决与在途命令终止为 `INACTIVE` 并取消待决帧 |
+| **异常与关闭** | `action` 或 `release` 抛错关闭当前邮箱、释放全部待决项并经 `ErrorSink` 上报；`close()` 释放全部待决项且不再执行 `action` |
+| **令牌失效与归属** | `WorkToken` 过期（`rebind` / `detach` / 资源失效）后项转为 `STALE`；非法 `Slot` / 跨作用域 `WorkToken` 返回 `UNSUPPORTED` |
 
-## 使用简写的前提
+**线程调用约束（严格对照源码）**：
+- **任意线程安全**：`offerState`、`offerCommand`、`offerBatch`、`tryOfferState`、`tryOfferCommand`、`pendingStateCount()`、`pendingCommandCount()`、`isClosed()`、`lastFailure()`、`WorkHandle.outcome()`/`failure()`/`cancel()`。
+- **单生产者线程独占**：`Offers` 实例可在任意线程创建并长期复用，但禁止跨线程共享同一个 `Offers` 实例。
+- **仅 owner 线程（`checkOwner()` 强制校验）**：构造器、`newSlot()`、`setPaused(boolean)`、`onClose(Runnable)`、`close()`。
 
-简写形式仅适用于 **`action` 不持有待释放调用方资源** 的场景。它不会绕过 `WorkToken` / `Slot` 归属校验、容量上限或 `close` / `pause` 状态机。若 `action` 持有原生句柄、缓冲区或系统注册项等必须回收的资源，请务必使用完整形式并提供线程安全的 `release`，不要把清理逻辑塞进 `action` 内部（否则在 `STALE` / `SUPERSEDED` / `CLOSED` 时将漏释）。
+## 四、反模式提醒
 
-## 验证与适用范围
+- **不要**在邮箱外层再套无界 `Executor` 或 `LinkedBlockingQueue`（会破坏有界背压与单唤醒合并）。
+- **不要**把必须回收的外部资源释放逻辑塞进 `action` 内部（`STALE`/`SUPERSEDED`/`INACTIVE`/`CLOSED` 终态下 `action` 不会执行，导致泄漏）；必须使用带 `release` 的完整重载。
+- **不要**在循环内无脑调用返回 `Submission` 的 `offer*` 却丢弃返回的 `WorkHandle`；改用 `tryOffer*` `[main]` 或复用 `Offers`。
 
-- `MailboxConvenienceContractTest` 逐项对照完整形式与简写形式的入队合并、FIFO、拒绝语义与终态行为。
-- `MailboxContractTest`、`MailboxOffersEquivalenceTest` 与 `MailboxBackgroundProducerExampleTest` 覆盖并发投递、批量缓冲区等价性、背压及故障隔离。
+## 五、验证命令与适用范围
 
-```powershell
+```bash
+# Linux / macOS（Robolectric SDK 37 需 JDK 21+）
 ./gradlew :android-runtime:testDebugUnitTest --no-daemon
 ```
 
-上述校验为宿主 JVM 单元测试，真机帧节奏与多线程内存表现须在目标设备上结合业务负载确认。
+```powershell
+# Windows PowerShell
+.\gradlew.bat :android-runtime:testDebugUnitTest --no-daemon
+```
+
+`MailboxContractTest`、`MailboxConvenienceContractTest`、`MailboxHandleItemContractTest`、`MailboxOffersEquivalenceTest` 与 `MailboxBackgroundProducerExampleTest` 覆盖全部并发、背压、节点复用、取消与故障隔离契约。上述测试运行于宿主 JVM，真机 ART 性能与帧 pacing 需结合目标设备验证。

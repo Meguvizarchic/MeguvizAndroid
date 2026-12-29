@@ -46,6 +46,11 @@ public final class EpochDomain implements AutoCloseable {
         return matchesUnchecked(stamp);
     }
 
+    boolean matchesForOwner(OwnerDispatcher expectedOwner, Stamp stamp) {
+        if (owner != expectedOwner) owner.checkOwner();
+        return matchesUnchecked(stamp);
+    }
+
     boolean matchesUnchecked(Stamp stamp) {
         if (closed || stamp == null) return false;
         Stamp cached = currentStamp;

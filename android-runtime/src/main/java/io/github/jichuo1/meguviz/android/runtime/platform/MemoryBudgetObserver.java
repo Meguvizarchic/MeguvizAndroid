@@ -21,17 +21,42 @@ public abstract class MemoryBudgetObserver implements AutoCloseable {
     MemoryBudgetObserver(Looper looper) { this.looper = looper; }
 
     /**
-     * Registers a process listener on [looper], or returns null before API 37.2 or when
-     * MemoryBudgetManager is unavailable. The callback receives the raw platform signal; use
-     * [snapshot] for explicitly named budget/usage values. No thread is created. Callback work must
-     * be short, idempotent and limited to resources owned by the caller.
+     * Registers a process over-budget listener on {@code looper}, or returns {@code null} before
+     * API 37.2 or when {@code MemoryBudgetManager} is unavailable.
+     *
+     * <p>The {@code callback} receives the platform's exceeded budget threshold ({@code budgetBytes}),
+     * not current memory usage; call {@link #snapshot()} on {@code looper} for current usage and
+     * budget values ({@code processUsageBytes} / {@code processBudgetBytes}). Prefer a dedicated
+     * background {@link android.os.HandlerThread} {@code looper} over the main looper to avoid
+     * blocking the UI thread during memory reclaim; {@link #snapshot()} and {@link #close()} must
+     * be called on that same {@code looper}. No thread is created. Callback work must be short,
+     * idempotent and limited to resources owned by the caller.</p>
      */
     public static MemoryBudgetObserver observeProcess(Context context, Looper looper, LongConsumer callback) {
         Objects.requireNonNull(context, "context");
         Objects.requireNonNull(looper, "looper");
         Objects.requireNonNull(callback, "callback");
         if (!isSupported()) return null;
-        return MemoryBudgetApi37.observe(context, looper, callback);
+        return MemoryBudgetApi37.observe(context, looper, callback, false);
+    }
+
+    /**
+     * Registers a package over-budget listener on {@code looper} (for
+     * {@code <application><memory-budget>}), or returns {@code null} before API 37.2 or when
+     * {@code MemoryBudgetManager} is unavailable.
+     *
+     * <p>The {@code callback} receives the exceeded package budget threshold ({@code budgetBytes}),
+     * not current usage; read {@link #snapshot()} on {@code looper} for {@code packageUsageBytes}
+     * and {@code packageBudgetBytes}. Prefer a dedicated background
+     * {@link android.os.HandlerThread} {@code looper}; {@link #snapshot()} and {@link #close()}
+     * must be called on that same {@code looper}.</p>
+     */
+    public static MemoryBudgetObserver observePackage(Context context, Looper looper, LongConsumer callback) {
+        Objects.requireNonNull(context, "context");
+        Objects.requireNonNull(looper, "looper");
+        Objects.requireNonNull(callback, "callback");
+        if (!isSupported()) return null;
+        return MemoryBudgetApi37.observe(context, looper, callback, true);
     }
 
     private static boolean isSupported() {

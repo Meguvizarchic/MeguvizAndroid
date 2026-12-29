@@ -189,4 +189,37 @@ public class FrameSchedulerContractTest {
         assertEquals(1, primaryFatal.getSuppressed().length);
         assertEquals("cleanup oom", primaryFatal.getSuppressed()[0].getMessage());
     }
+
+    @Test public void bitmapRotationAndOver64ChannelsPreserveOrderAndNonFatalErrorPropagates() {
+        ControlledRuntime runtime = new ControlledRuntime();
+        FrameScheduler scheduler = runtime.scheduler(128);
+        List<Integer> order = new ArrayList<>();
+        FrameScheduler.FrameChannel[] channels = new FrameScheduler.FrameChannel[66];
+        for (int i = 0; i < channels.length; i++) {
+            final int id = i;
+            channels[i] = scheduler.openChannel(new Object(), (tick, quota) -> { order.add(id); return 1; }, 1);
+        }
+        // Mark channel 64 pending, then close channel 5 so channel 64 shifts into bitmap slot 63.
+        channels[64].requestFrame();
+        channels[5].close();
+        // Close one more channel (6) so total channels drops to 64 (bitmap path active!).
+        channels[6].close();
+        channels[2].requestFrame();
+        runtime.frame();
+        assertEquals(Arrays.asList(2, 64), order);
+
+        // Next frame cursor rotates past index 0; channels [1, 63] must fire in rotated order.
+        order.clear();
+        channels[0].requestFrame();
+        channels[64].requestFrame();
+        runtime.frame();
+        assertEquals(Arrays.asList(64, 0), order);
+
+        // Non-fatal Error in FrameChannel.onClose must propagate directly, not wrapped in IllegalStateException.
+        FrameScheduler.FrameChannel errorCh = scheduler.openChannel(new Object(), (tick, quota) -> 0, 1);
+        errorCh.onClose(() -> { throw new AssertionError("non-fatal channel error"); });
+        AssertionError thrown = assertThrows(AssertionError.class, errorCh::close);
+        assertEquals("non-fatal channel error", thrown.getMessage());
+        scheduler.close();
+    }
 }

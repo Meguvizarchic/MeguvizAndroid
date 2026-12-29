@@ -62,4 +62,18 @@ public class ResourceScopePlatformTest {
             scope.close();
         }
     }
+
+    @Test public void spToPixelsRejectsNonFiniteInputs() {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            ResourceScope scope = new ResourceScope(MainThreadDispatcher.shared(), activity, "host", 4);
+            try {
+                assertThrows(IllegalArgumentException.class, () -> scope.spToPixels(Float.NaN));
+                assertThrows(IllegalArgumentException.class, () -> scope.spToPixels(Float.POSITIVE_INFINITY));
+                assertThrows(IllegalArgumentException.class, () -> scope.spToPixels(Float.NEGATIVE_INFINITY));
+            } finally {
+                scope.close();
+            }
+        }
+    }
 }

@@ -90,7 +90,9 @@ public final class io.github.jichuo1.meguviz.android.window.InsetsSlot implement
   public io.github.jichuo1.meguviz.android.runtime.core.Registration enableAnimationUpdatesInOwnedSlot();
   public io.github.jichuo1.meguviz.android.runtime.core.Registration observe(java.util.function.Consumer<io.github.jichuo1.meguviz.android.window.InsetsSnapshot>);
   public io.github.jichuo1.meguviz.android.window.InsetsSlot$LocalLayout applyPaddingToOwnedContainer(int);
+  public io.github.jichuo1.meguviz.android.window.InsetsSlot$LocalLayout applyPaddingToOwnedContainer(android.view.View, int);
   public io.github.jichuo1.meguviz.android.window.InsetsSlot$LocalLayout applyMarginsToOwnedContainer(int);
+  public io.github.jichuo1.meguviz.android.window.InsetsSlot$LocalLayout applyMarginsToOwnedContainer(android.view.View, int);
   public void handOffToExternalOwner();
   public void close();
 }

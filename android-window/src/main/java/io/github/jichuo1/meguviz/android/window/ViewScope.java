@@ -9,10 +9,12 @@
 package io.github.jichuo1.meguviz.android.window;
 
 import android.view.View;
+import androidx.annotation.NonNull;
 import io.github.jichuo1.meguviz.android.runtime.core.*;
 import io.github.jichuo1.meguviz.android.runtime.resources.ResourceScope;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /** Detach is reversible. Rebind invalidates before disposing the previous binding. */
 public final class ViewScope implements AutoCloseable {
@@ -64,13 +66,13 @@ public final class ViewScope implements AutoCloseable {
             throw new IllegalStateException("View scope open failed", failure);
         }
     }
-    public WindowSession session() { checkOpen(); return session; }
-    public OwnerDispatcher dispatcher() { return owner; }
-    public LifecycleScope lifecycle() { return lifecycle; }
-    public ResourceScope resources() { checkOpen(); return resources; }
+    @NonNull public WindowSession session() { checkOpen(); return session; }
+    @NonNull public OwnerDispatcher dispatcher() { return owner; }
+    @NonNull public LifecycleScope lifecycle() { return lifecycle; }
+    @NonNull public ResourceScope resources() { checkOpen(); return resources; }
     ErrorSink errors() { return errors; }
     void refreshResources() { if (ownsResources && !lifecycle.admissionClosed()) resources.refreshConfiguration(); }
-    public View view() { checkOpen(); return view; }
+    @NonNull public View view() { checkOpen(); return view; }
     View viewOrNull() { return view; }
     boolean parentAdmissionOpen() { return session != null && !session.lifecycle().admissionClosed(); }
     void checkOpen() {
@@ -101,18 +103,29 @@ public final class ViewScope implements AutoCloseable {
         if (locallyVisible == visible) return;
         locallyVisible = visible; refreshOwner();
     }
-    public BindingLease binding(int resourceDependencies) {
+    /**
+     * Issues a {@link BindingLease} tied to this view's attach and binding epochs plus optional
+     * {@link io.github.jichuo1.meguviz.android.runtime.resources.ResourceState} dependencies
+     * ({@code 0}, {@code RESOURCES}, {@code THEME}, or {@code ALL}). Automatically closed on
+     * {@link #rebind()} or {@link #close()}.
+     */
+    @NonNull public BindingLease binding(int resourceDependencies) {
         checkOpen();
         BindingLease lease = resourceDependencies == 0 ? lifecycle.lease(LifecycleScope.ALL)
                 : lifecycle.lease(LifecycleScope.ALL, resources.state().dependencies(resourceDependencies));
         bindings.add(lease); lease.onClose(() -> bindings.remove(lease)); return lease;
     }
     /** Registration and queue cleanup belonging to the current binding must be registered here. */
-    public <T extends AutoCloseable> T ownBinding(T registration) {
-        checkOpen(); bindings.add(java.util.Objects.requireNonNull(registration)); return registration;
+    @NonNull public <T extends AutoCloseable> T ownBinding(@NonNull T registration) {
+        checkOpen(); bindings.add(Objects.requireNonNull(registration)); return registration;
     }
-    public Registration own(Registration registration) { checkOpen(); return lifecycle.own(registration); }
-    public BoundedMailbox openMailbox(int stateCapacity, int commandCapacity, int quota) {
+    /** Registers a view-lifetime {@link Registration} closed only when this {@link ViewScope} closes (survives {@link #rebind()}). */
+    @NonNull public Registration own(@NonNull Registration registration) { checkOpen(); return lifecycle.own(registration); }
+    /**
+     * Opens a {@link BoundedMailbox} bound to this view's current binding and parent window
+     * scheduler. Automatically pauses while inactive and closes on {@link #rebind()} or {@link #close()}.
+     */
+    @NonNull public BoundedMailbox openMailbox(int stateCapacity, int commandCapacity, int quota) {
         checkOpen();
         BoundedMailbox mailbox = new BoundedMailbox(lifecycle, session.scheduler(), errors, stateCapacity, commandCapacity, quota);
         mailboxes.add(mailbox); bindings.add(mailbox);
@@ -121,6 +134,11 @@ public final class ViewScope implements AutoCloseable {
         return mailbox;
     }
     public int ownedBindingCount() { owner.checkOwner(); return bindings.size(); }
+    /**
+     * Advances the {@code BINDING} epoch before closing every binding-owned lease, mailbox, and
+     * resource registered via {@link #ownBinding}. Stale async results from the previous binding
+     * are immediately rejected even if callbacks execute during teardown.
+     */
     public void rebind() {
         checkOpen(); lifecycle.rebind();
         if (bindings.isEmpty()) { mailboxes.clear(); return; }
@@ -128,12 +146,21 @@ public final class ViewScope implements AutoCloseable {
         List<AutoCloseable> old = new ArrayList<>(bindings); bindings.clear(); mailboxes.clear();
         try { Cleanup.closeAll(old); } catch (Throwable failure) { fail(failure, sink); }
     }
-    public LifecycleScope.CommitResult commit(BindingLease binding, Runnable callback) {
+    /**
+     * Runs {@code callback} on the owner thread only if {@code binding} is still current and both
+     * this scope and its parent {@link WindowSession} are active; returns {@code STALE} or
+     * {@code INACTIVE} otherwise.
+     */
+    @NonNull public LifecycleScope.CommitResult commit(@NonNull BindingLease binding, @NonNull Runnable callback) {
         owner.checkOwner();
+        Objects.requireNonNull(binding, "binding");
+        Objects.requireNonNull(callback, "callback");
         if (session == null || session.lifecycle().admissionClosed()) return LifecycleScope.CommitResult.STALE;
         return lifecycle.commit(binding.token(), callback);
     }
-    public LifecycleScope.CloseRequest requestClose() { return lifecycle.requestClose(); }
+    /** Thread-safe close request; immediately stops new admission and schedules owner-thread teardown. */
+    @NonNull public LifecycleScope.CloseRequest requestClose() { return lifecycle.requestClose(); }
+    /** Closes this view scope idempotently on the owner thread, detaching listeners and closing owned bindings. */
     @Override public void close() { lifecycle.close(); }
     private void releaseOwned() {
         List<AutoCloseable> old = new ArrayList<>(bindings.size() + 2);

@@ -50,4 +50,22 @@ public class WindowModelsTest {
         assertThrows(ArithmeticException.class,
                 () -> new InsetsValue(Integer.MAX_VALUE, 0, 0, 0).plus(new InsetsValue(1, 0, 0, 0)));
     }
+    @Test public void nullArgumentsAreRejectedExplicitlyAndObserverLeaseHandlesNullTree() {
+        assertThrows(NullPointerException.class, () -> InsetsValue.ZERO.plus(null));
+        assertThrows(NullPointerException.class, () -> InsetsValue.ZERO.max(null));
+        InsetsBaseline baseline = new InsetsBaseline(InsetsValue.ZERO);
+        assertThrows(NullPointerException.class, () -> baseline.apply(null, InsetsValue.ZERO));
+        assertThrows(NullPointerException.class, () -> baseline.apply(InsetsValue.ZERO, null));
+        assertThrows(NullPointerException.class, () -> baseline.restoreIfOwned(null));
+
+        Access access = new Access();
+        ObserverLease<Tree> lease = new ObserverLease<>(access);
+        Tree tree = new Tree();
+        lease.attach(tree);
+        assertEquals(1, tree.listeners);
+        lease.attach(null);
+        assertEquals(0, tree.listeners);
+        lease.close();
+        assertEquals(access.adds, access.removes);
+    }
 }

@@ -21,7 +21,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
-/** Explicit immutable provider snapshot. No discovery, fallback construction or hot-path search. */
+/**
+ * Explicit immutable provider snapshot. Validates SPI version compatibility, granted permissions,
+ * required capabilities, acyclic dependencies, and unique winning priority (or explicit override)
+ * once at construction so {@link #bind(String)} is a lock-free O(1) map lookup with no discovery,
+ * fallback construction, or hot-path search.
+ */
 public final class AdapterRegistry<T> {
     public static final int SPI_MAJOR = 1;
     public static final int SPI_MINOR = 0;
@@ -29,6 +34,13 @@ public final class AdapterRegistry<T> {
     private final List<Descriptor> descriptorList;
     private final long candidateChecks;
 
+    /**
+     * Validates and freezes a provider table.
+     *
+     * @throws IllegalArgumentException on duplicate provider IDs, unsupported SPI versions,
+     *     ungranted permissions, missing capabilities/dependencies, dependency cycles, invalid
+     *     overrides, or unresolved equal-priority conflicts.
+     */
     public AdapterRegistry(Collection<Provider<T>> providers, Set<String> grantedPermissions,
                            Set<String> environmentCapabilities, Map<String, String> overrides) {
         Objects.requireNonNull(providers); Objects.requireNonNull(grantedPermissions);

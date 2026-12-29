@@ -21,6 +21,7 @@ import java.util.function.LongConsumer;
 final class MemoryBudgetApi37 extends MemoryBudgetObserver {
     private final MemoryBudgetManager manager;
     private final Relay listener;
+    private final boolean packageScope;
     private volatile boolean closed;
 
     /** Static relay so system/Binder retention of the listener never pins observer or caller closures after close. */
@@ -32,30 +33,32 @@ final class MemoryBudgetApi37 extends MemoryBudgetObserver {
 
         void detach() { callback = null; }
 
-        @Override public void onOverBudget(long usageBytes) {
+        @Override public void onOverBudget(long budgetBytes) {
             LongConsumer target = callback;
-            if (target != null) target.accept(usageBytes);
+            if (target != null) target.accept(budgetBytes);
         }
     }
 
-    private MemoryBudgetApi37(MemoryBudgetManager manager, Looper looper, LongConsumer callback) {
+    private MemoryBudgetApi37(MemoryBudgetManager manager, Looper looper, LongConsumer callback, boolean packageScope) {
         super(looper);
         this.manager = manager;
+        this.packageScope = packageScope;
         this.listener = new Relay(callback);
         try {
-            manager.registerProcessOverBudgetListener(looper, listener);
+            if (packageScope) manager.registerPackageOverBudgetListener(looper, listener);
+            else manager.registerProcessOverBudgetListener(looper, listener);
         } catch (Throwable failure) {
             listener.detach();
             throw failure;
         }
     }
 
-    static MemoryBudgetApi37 observe(Context context, Looper looper, LongConsumer callback) {
+    static MemoryBudgetApi37 observe(Context context, Looper looper, LongConsumer callback, boolean packageScope) {
         Context app = context.getApplicationContext();
         Context lookup = app != null ? app : context;
         MemoryBudgetManager manager = lookup.getSystemService(MemoryBudgetManager.class);
         if (manager == null) return null;
-        return new MemoryBudgetApi37(manager, looper, callback);
+        return new MemoryBudgetApi37(manager, looper, callback, packageScope);
     }
 
     @Override public Snapshot snapshot() {
@@ -70,6 +73,7 @@ final class MemoryBudgetApi37 extends MemoryBudgetObserver {
         if (closed) return;
         closed = true;
         listener.detach();
-        manager.unregisterProcessOverBudgetListener(listener);
+        if (packageScope) manager.unregisterPackageOverBudgetListener(listener);
+        else manager.unregisterProcessOverBudgetListener(listener);
     }
 }

@@ -45,6 +45,10 @@ public final class io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox
   public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Submission offerState(io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Slot, io.github.jichuo1.meguviz.android.runtime.core.WorkToken, java.lang.Runnable);
   public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Submission offerCommand(io.github.jichuo1.meguviz.android.runtime.core.WorkToken, java.lang.Runnable, java.lang.Runnable);
   public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Submission offerCommand(io.github.jichuo1.meguviz.android.runtime.core.WorkToken, java.lang.Runnable);
+  public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Admission tryOfferState(io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Slot, io.github.jichuo1.meguviz.android.runtime.core.WorkToken, java.lang.Runnable, java.lang.Runnable);
+  public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Admission tryOfferState(io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Slot, io.github.jichuo1.meguviz.android.runtime.core.WorkToken, java.lang.Runnable);
+  public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Admission tryOfferCommand(io.github.jichuo1.meguviz.android.runtime.core.WorkToken, java.lang.Runnable, java.lang.Runnable);
+  public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Admission tryOfferCommand(io.github.jichuo1.meguviz.android.runtime.core.WorkToken, java.lang.Runnable);
   public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Submission offerBatch(io.github.jichuo1.meguviz.android.runtime.core.WorkToken, java.util.List<java.lang.Runnable>, java.lang.Runnable);
   public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Submission offerBatch(io.github.jichuo1.meguviz.android.runtime.core.WorkToken, java.util.List<java.lang.Runnable>);
   public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Offers offers();
@@ -86,6 +90,7 @@ public final class io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox
   public int size();
   public void clear();
   public int submit();
+  public int submitWithoutHandles();
   public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Admission admission(int);
   public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$WorkHandle handle(int);
 }
@@ -192,9 +197,11 @@ public final class io.github.jichuo1.meguviz.android.runtime.core.FrameTick {
   public long frameTimeNanos();
   public boolean hasDeadline();
   public long deadlineNanosOr(long);
+  public long expectedPresentationNanosOr(long);
   public java.lang.Long deadlineNanos();
   public java.lang.Long expectedPresentationNanos();
   public java.lang.String budgetSource();
+  public long workBudgetNanosOr(long, long, long);
   public java.lang.Long workBudgetNanos(long, long);
 }
 Compiled from "LifecycleScope.java"
@@ -366,6 +373,7 @@ final class io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetApi37
 Compiled from "MemoryBudgetObserver.java"
 public abstract class io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver implements java.lang.AutoCloseable {
   public static io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver observeProcess(android.content.Context, android.os.Looper, java.util.function.LongConsumer);
+  public static io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver observePackage(android.content.Context, android.os.Looper, java.util.function.LongConsumer);
   public abstract io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver$Snapshot snapshot();
   public abstract void close();
 }

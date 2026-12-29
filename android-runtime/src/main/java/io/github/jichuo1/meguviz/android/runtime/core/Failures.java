@@ -43,9 +43,11 @@ final class Failures {
         if (first.getSuppressed().length < 8) first.addSuppressed(next);
         return first;
     }
+    @SuppressWarnings("removal")
     private static boolean isFatal(Throwable failure) {
         return failure instanceof VirtualMachineError || failure instanceof ThreadDeath || failure instanceof LinkageError;
     }
+    @SuppressWarnings("removal")
     static void rethrowFatal(Throwable failure) {
         if (failure == null) return;
         if (failure instanceof VirtualMachineError) throw (VirtualMachineError) failure;
