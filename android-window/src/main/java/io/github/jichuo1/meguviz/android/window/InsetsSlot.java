@@ -276,6 +276,10 @@ public final class InsetsSlot implements AutoCloseable {
                 && current.top == initial.top && current.bottom == initial.bottom;
     }
 
+    private static InsetsValue horizontalFlip(InsetsValue value) {
+        return new InsetsValue(value.right, value.top, value.left, value.bottom);
+    }
+
     private static final class Observer {
         Consumer<InsetsSnapshot> callback;
         LocalLayout layout;
@@ -288,9 +292,9 @@ public final class InsetsSlot implements AutoCloseable {
         private final Observer observer;
         private View target;
         private InsetsValue initialBaseline;
+        private InsetsValue lastWritten;
         private int baselineLayoutDirection;
         private boolean baselineRelative;
-        private boolean appliedOnce;
         private boolean closed;
 
         private LocalLayout(View target, int mask, boolean margins) {
@@ -303,17 +307,35 @@ public final class InsetsSlot implements AutoCloseable {
                 View ownedTarget = this.target;
                 if (ownedTarget == null) return;
                 InsetsValue current = read(ownedTarget);
-                if (!appliedOnce && !baselineRelative && ownedTarget.isLayoutDirectionResolved()) {
+                InsetsValue applyCurrent = current;
+                if (!baselineRelative && ownedTarget.isLayoutDirectionResolved()) {
                     int direction = ownedTarget.getLayoutDirection();
-                    if (direction != baselineLayoutDirection && isHorizontalFlip(current, initialBaseline)) {
-                        baselineLayoutDirection = direction;
-                        initialBaseline = current;
-                        baseline.rebase(current);
+                    if (direction != baselineLayoutDirection) {
+                        if (lastWritten == null) {
+                            if (isHorizontalFlip(current, initialBaseline)) {
+                                baselineLayoutDirection = direction;
+                                initialBaseline = current;
+                                baseline.rebase(current);
+                            }
+                        } else if (current.equals(lastWritten)) {
+                            // Once write() switched the target to relative edges, Android keeps
+                            // start/end unchanged across direction flips, so flip the physical
+                            // baseline in relative coordinates before re-applying.
+                            InsetsValue flipped = horizontalFlip(initialBaseline);
+                            baselineLayoutDirection = direction;
+                            initialBaseline = flipped;
+                            baseline.rebase(flipped);
+                            applyCurrent = flipped;
+                        }
                     }
                 }
-                InsetsValue next = baseline.apply(current, toRelative(ownedTarget, snapshot.combined(mask)));
-                appliedOnce = true;
-                if (!current.equals(next)) write(ownedTarget, next);
+                InsetsValue next = baseline.apply(applyCurrent, toRelative(ownedTarget, snapshot.combined(mask)));
+                if (!current.equals(next)) {
+                    write(ownedTarget, next);
+                    lastWritten = next;
+                } else if (lastWritten != null) {
+                    lastWritten = next;
+                }
             });
             observer.layout = this; observers.add(observer);
             refreshSnapshot();
@@ -321,11 +343,11 @@ public final class InsetsSlot implements AutoCloseable {
 
         private void recordBaselineOrigin(View ownedTarget, InsetsValue origin) {
             initialBaseline = origin;
+            lastWritten = null;
             baselineLayoutDirection = ownedTarget.getLayoutDirection();
             baselineRelative = margins
                     ? ((ViewGroup.MarginLayoutParams) ownedTarget.getLayoutParams()).isMarginRelative()
                     : ownedTarget.isPaddingRelative();
-            appliedOnce = false;
         }
 
         /** Current padding/margin is the new baseline, not a delta from the last insets. */
@@ -379,8 +401,16 @@ public final class InsetsSlot implements AutoCloseable {
             target = null;
             if (ownedTarget != null && (!margins || ownedTarget.getLayoutParams() instanceof ViewGroup.MarginLayoutParams)) {
                 InsetsValue current = read(ownedTarget);
-                InsetsValue restore = baseline.restoreIfOwned(current);
-                if (!current.equals(restore)) write(ownedTarget, restore);
+                if (!baselineRelative && lastWritten != null
+                        && ownedTarget.isLayoutDirectionResolved()
+                        && ownedTarget.getLayoutDirection() != baselineLayoutDirection
+                        && current.equals(lastWritten)) {
+                    InsetsValue flipped = horizontalFlip(initialBaseline);
+                    if (!current.equals(flipped)) write(ownedTarget, flipped);
+                } else {
+                    InsetsValue restore = baseline.restoreIfOwned(current);
+                    if (!current.equals(restore)) write(ownedTarget, restore);
+                }
             }
         }
     }

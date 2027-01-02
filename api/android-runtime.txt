@@ -378,8 +378,14 @@ final class io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetApi37
   public void close();
 }
 Compiled from "MemoryBudgetApi37.java"
+final class io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetApi37$HubSlot {
+}
+Compiled from "MemoryBudgetApi37.java"
 final class io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetApi37$Relay implements android.app.MemoryBudgetManager$OnOverBudgetListener {
   public void onOverBudget(long);
+}
+Compiled from "MemoryBudgetApi37.java"
+final class io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetApi37$Subscriber {
 }
 Compiled from "MemoryBudgetApi37.java"
 final class io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetApi37$UnregisterTask implements java.lang.Runnable {
@@ -394,6 +400,9 @@ public abstract class io.github.jichuo1.meguviz.android.runtime.platform.MemoryB
   public static io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver observePackage(android.content.Context, android.os.Looper, java.util.function.LongConsumer);
   public abstract io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver$Snapshot snapshot();
   public abstract void close();
+}
+Compiled from "MemoryBudgetObserver.java"
+final class io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver$SharedLooperLease {
 }
 Compiled from "MemoryBudgetObserver.java"
 public final class io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver$Snapshot {

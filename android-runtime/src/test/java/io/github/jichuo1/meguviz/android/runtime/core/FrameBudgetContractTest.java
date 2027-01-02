@@ -126,4 +126,32 @@ public class FrameBudgetContractTest {
         assertEquals(Long.MAX_VALUE - 5L, overflow.workBudgetNanosOr(Long.MIN_VALUE, 5L, -1L));
         assertEquals(Long.valueOf(Long.MAX_VALUE - 5L), overflow.workBudgetNanos(Long.MIN_VALUE, 5L));
     }
+
+    @Test public void nonPositivePresentationWithUsableDeadlineReportsNullPresentation() {
+        FrameTick negativePresentation = new FrameTick(4L, 100L, true, 500L, -1L);
+        assertTrue(negativePresentation.hasDeadline());
+        assertEquals("platform-vsync", negativePresentation.budgetSource());
+        assertEquals(500L, negativePresentation.deadlineNanosOr(-1L));
+        assertEquals(Long.valueOf(500L), negativePresentation.deadlineNanos());
+        assertNull(negativePresentation.expectedPresentationNanos());
+        assertEquals(-7L, negativePresentation.expectedPresentationNanosOr(-7L));
+
+        FrameTick zeroPresentation = new FrameTick(5L, 100L, true, 500L, 0L);
+        assertTrue(zeroPresentation.hasDeadline());
+        assertNull(zeroPresentation.expectedPresentationNanos());
+        assertEquals(-9L, zeroPresentation.expectedPresentationNanosOr(-9L));
+
+        ControlledRuntime owner = new ControlledRuntime();
+        BudgetDriver driver = new BudgetDriver();
+        FrameScheduler scheduler = new FrameScheduler(owner, driver, owner.errors::add, 4);
+        FrameTick[] captured = new FrameTick[1];
+        scheduler.openChannel(new Object(), (tick, quota) -> { captured[0] = tick; return 1; }, 1).requestFrame();
+        driver.frame(1_000L, 5_000L, -1L);
+        assertNotNull(captured[0]);
+        assertTrue(captured[0].hasDeadline());
+        assertEquals(5_000L, captured[0].deadlineNanosOr(-1L));
+        assertNull(captured[0].expectedPresentationNanos());
+        assertEquals(-3L, captured[0].expectedPresentationNanosOr(-3L));
+        scheduler.close();
+    }
 }

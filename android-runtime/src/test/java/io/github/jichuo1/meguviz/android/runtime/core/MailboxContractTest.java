@@ -653,4 +653,82 @@ public class MailboxContractTest {
         cancelScheduler.close();
         cancelScope.close();
     }
+
+    @Test public void adaptiveDeadlineDrainAndInlineScheduledBatchAdmissionPreserveContract() throws Exception {
+        // 1. Adaptive deadline stride drains fast batches completely when budget is ample and
+        //    preserves per-item locking (allowing concurrent background cancel during drain).
+        ControlledRuntime adaptiveRuntime = new ControlledRuntime();
+        LifecycleScope adaptiveScope = adaptiveRuntime.activeScope();
+        WorkToken adaptiveToken = adaptiveScope.lease(LifecycleScope.ALL).token();
+        FrameDriver.Callback[] pendingFrame = new FrameDriver.Callback[1];
+        FrameDriver manualDriver = new FrameDriver() {
+            @Override public boolean request(FrameDriver.Callback callback) { pendingFrame[0] = callback; return true; }
+            @Override public void remove(FrameDriver.Callback callback) { if (pendingFrame[0] == callback) pendingFrame[0] = null; }
+        };
+        FrameScheduler adaptiveScheduler = new FrameScheduler(adaptiveRuntime, manualDriver, adaptiveRuntime.errors::add, 32);
+        BoundedMailbox box = new BoundedMailbox(adaptiveScope, adaptiveScheduler, adaptiveRuntime.errors::add, 4, 24, 24);
+        List<Integer> ran = new ArrayList<>();
+        WorkHandle[] handles = new WorkHandle[16];
+        for (int i = 0; i < handles.length; i++) {
+            final int id = i;
+            handles[i] = box.offerCommand(adaptiveToken, () -> {
+                ran.add(id);
+                if (id == 0) {
+                    // Per-item lock must not be held across action.run(): a background thread
+                    // cancels item 1 before execute() claims it.
+                    ControlledRuntime.background(() -> assertEquals(Cancellation.CANCELLED, handles[1].cancel()));
+                }
+            }).handle();
+        }
+        FrameDriver.Callback cb = pendingFrame[0];
+        pendingFrame[0] = null;
+        long now = System.nanoTime();
+        cb.onFrame(now, now + 60_000_000L, now + 70_000_000L);
+        assertEquals(15, ran.size());
+        assertFalse("cancelled item 1 must not execute", ran.contains(1));
+        assertEquals(Outcome.CANCELLED, handles[1].outcome());
+        assertEquals(0, box.pendingCommandCount());
+
+        // 2. Owner-thread inline admitAll() when scheduler is already scheduled avoids driver re-request
+        //    and preserves order across states, commands, and closed fast-path rejections.
+        ran.clear();
+        AtomicInteger otherRan = new AtomicInteger();
+        FrameScheduler.FrameChannel otherChannel = adaptiveScheduler.openChannel(new Object(), (t, q) -> {
+            otherRan.incrementAndGet();
+            return 1;
+        }, 1);
+        otherChannel.requestFrame();
+        assertNotNull("scheduler already has a frame scheduled", pendingFrame[0]);
+        Slot slot = box.newSlot();
+        Offers offers = box.offers();
+        offers.state(slot, adaptiveToken, () -> ran.add(100));
+        offers.command(adaptiveToken, () -> ran.add(101));
+        offers.command(adaptiveToken, () -> ran.add(102));
+        assertEquals(3, offers.submitWithoutHandles());
+        assertEquals(Admission.ACCEPTED, offers.admission(0));
+        assertEquals(Admission.ACCEPTED, offers.admission(1));
+        assertEquals(Admission.ACCEPTED, offers.admission(2));
+        FrameDriver.Callback batchCb = pendingFrame[0];
+        pendingFrame[0] = null;
+        batchCb.onFrame(System.nanoTime());
+        assertEquals(1, otherRan.get());
+        assertEquals(Arrays.asList(101, 100, 102), ran);
+
+        // Lock-free closed fast path in admitAll() still distinguishes UNSUPPORTED from REJECTED_CLOSED.
+        LifecycleScope foreignScope = adaptiveRuntime.activeScope();
+        WorkToken foreignToken = foreignScope.lease(LifecycleScope.ALL).token();
+        box.close();
+        offers.state(null, adaptiveToken, () -> fail("unsupported"));
+        offers.command(foreignToken, () -> fail("foreign"));
+        offers.command(adaptiveToken, () -> fail("closed"));
+        assertEquals(0, offers.submit());
+        assertEquals(Admission.UNSUPPORTED, offers.admission(0));
+        assertEquals(Admission.UNSUPPORTED, offers.admission(1));
+        assertEquals(Admission.REJECTED_CLOSED, offers.admission(2));
+
+        otherChannel.close();
+        foreignScope.close();
+        adaptiveScheduler.close();
+        adaptiveScope.close();
+    }
 }

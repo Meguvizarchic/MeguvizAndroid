@@ -62,16 +62,20 @@ public final class WindowSession implements AutoCloseable {
     private View decor;
     private boolean started;
     private boolean visible = true;
+    private long activeNotificationCount;
     private final View.OnAttachStateChangeListener attachment = new View.OnAttachStateChangeListener() {
         @Override public void onViewAttachedToWindow(View view) {
             if (lifecycle.admissionClosed()) return;
-            resources.refreshConfiguration();
+            refreshConfiguration();
+            if (lifecycle.admissionClosed()) return;
+            long before = activeNotificationCount;
             if (!lifecycle.trySetAttached(true)) return;
-            refreshActivity();
+            if (activeNotificationCount == before) refreshActivity();
         }
         @Override public void onViewDetachedFromWindow(View view) {
+            long before = activeNotificationCount;
             if (!lifecycle.trySetAttached(false)) return;
-            refreshActivity();
+            if (activeNotificationCount == before) refreshActivity();
         }
     };
 
@@ -136,6 +140,11 @@ public final class WindowSession implements AutoCloseable {
                         "Window has no decor view: Window.getDecorView() returned null. Open the WindowSession after the Window has been initialized.");
             }
             lifecycle.onClose(this::releaseOwned);
+            // Registered before any caller can obtain lifecycle() so children and channels sync before external observers.
+            lifecycle.observeActive(active -> {
+                activeNotificationCount++;
+                refreshActivity();
+            });
             decor.addOnAttachStateChangeListener(attachment);
             attachedListener = true;
             lifecycle.setAttached(decor.isAttachedToWindow());
@@ -254,9 +263,14 @@ public final class WindowSession implements AutoCloseable {
         if (this.started == started) return;
         boolean previous = this.started;
         this.started = started;
+        long before = activeNotificationCount;
         try { lifecycle.setStarted(started); }
         catch (Throwable failure) { this.started = previous; throw failure; }
-        refreshActivity();
+        if (lifecycle.admissionClosed()) {
+            if (started) this.started = previous;
+            return;
+        }
+        if (activeNotificationCount == before) refreshActivity();
     }
     /**
      * Owner-thread safe state sync: updates started state and returns {@code true} while admission
@@ -268,11 +282,20 @@ public final class WindowSession implements AutoCloseable {
         if (this.started == started) return !lifecycle.admissionClosed();
         boolean previous = this.started;
         this.started = started;
+        long before = activeNotificationCount;
         if (!lifecycle.trySetStarted(started)) {
             this.started = previous;
             return false;
         }
-        refreshActivity();
+        if (lifecycle.admissionClosed()) {
+            if (started) this.started = previous;
+            return false;
+        }
+        if (activeNotificationCount == before) refreshActivity();
+        if (lifecycle.admissionClosed()) {
+            if (started) this.started = previous;
+            return false;
+        }
         return true;
     }
     @MainThread public void setVisible(boolean visible) {
@@ -280,9 +303,14 @@ public final class WindowSession implements AutoCloseable {
         if (this.visible == visible) return;
         boolean previous = this.visible;
         this.visible = visible;
+        long before = activeNotificationCount;
         try { lifecycle.setVisible(visible); }
         catch (Throwable failure) { this.visible = previous; throw failure; }
-        refreshActivity();
+        if (lifecycle.admissionClosed()) {
+            if (visible) this.visible = previous;
+            return;
+        }
+        if (activeNotificationCount == before) refreshActivity();
     }
     /**
      * Owner-thread safe state sync: updates visibility state and returns {@code true} while
@@ -294,11 +322,20 @@ public final class WindowSession implements AutoCloseable {
         if (this.visible == visible) return !lifecycle.admissionClosed();
         boolean previous = this.visible;
         this.visible = visible;
+        long before = activeNotificationCount;
         if (!lifecycle.trySetVisible(visible)) {
             this.visible = previous;
             return false;
         }
-        refreshActivity();
+        if (lifecycle.admissionClosed()) {
+            if (visible) this.visible = previous;
+            return false;
+        }
+        if (activeNotificationCount == before) refreshActivity();
+        if (lifecycle.admissionClosed()) {
+            if (visible) this.visible = previous;
+            return false;
+        }
         return true;
     }
     @MainThread public void refreshConfiguration() {
@@ -317,24 +354,42 @@ public final class WindowSession implements AutoCloseable {
         }
     }
     private void refreshActivity() {
+        if (lifecycle.admissionClosed()) return;
+        Throwable first = null;
         int viewCount = views.size();
         if (viewCount == 1) {
             ViewScope only = singleView != null ? singleView : views.values().iterator().next();
-            only.refreshOwner();
+            if (!lifecycle.admissionClosed()) {
+                try { only.refreshOwner(); }
+                catch (Throwable failure) { first = Cleanup.combine(first, failure); }
+            }
         } else if (viewCount > 1) {
             ViewScope[] snapshot = snapshotViews();
             for (int i = 0, len = snapshot.length; i < len; i++) {
-                snapshot[i].refreshOwner();
+                if (lifecycle.admissionClosed()) break;
+                try { snapshot[i].refreshOwner(); }
+                catch (Throwable failure) { first = Cleanup.combine(first, failure); }
             }
         }
-        int channelCount = channels.size();
-        if (channelCount == 1) {
-            channels.get(0).refresh();
-        } else if (channelCount > 1) {
-            WindowFrameChannel[] snapshot = snapshotChannels();
-            for (int i = 0, len = snapshot.length; i < len; i++) {
-                snapshot[i].refresh();
+        if (!lifecycle.admissionClosed()) {
+            int channelCount = channels.size();
+            if (channelCount == 1) {
+                try { channels.get(0).refresh(); }
+                catch (Throwable failure) { first = Cleanup.combine(first, failure); }
+            } else if (channelCount > 1) {
+                WindowFrameChannel[] snapshot = snapshotChannels();
+                for (int i = 0, len = snapshot.length; i < len; i++) {
+                    if (lifecycle.admissionClosed()) break;
+                    try { snapshot[i].refresh(); }
+                    catch (Throwable failure) { first = Cleanup.combine(first, failure); }
+                }
             }
+        }
+        if (first != null) {
+            Cleanup.rethrowFatal(first);
+            if (first instanceof Error) throw (Error) first;
+            if (first instanceof RuntimeException) throw (RuntimeException) first;
+            throw new IllegalStateException("Window activity refresh failed", first);
         }
     }
     /** Registers a session-lifetime {@link Registration} closed when this session closes. */

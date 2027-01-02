@@ -1777,10 +1777,10 @@
       </component>
       <component group="io.github.jichuo1.meguviz" name="meguviz-android-lifecycle" version="1.2.3">
          <artifact name="meguviz-android-lifecycle-1.2.3.aar">
-            <sha256 value="9bfe60fc8c1a33a510089d9935e9af2cc6d7cdc1d1ad00fbb9baeb2329bfa6e2" origin="Meguviz family 1.2.3 staging; re-verify against Maven Central after publication"/>
+            <sha256 value="dae363b21d8c3ce3ea53188ff5a99d9f98f689a05c99274238164cdeb28773c9" origin="Meguviz family 1.2.3 staging; re-verify against Maven Central after publication"/>
          </artifact>
          <artifact name="meguviz-android-lifecycle-1.2.3.module">
-            <sha256 value="af7da79bf5cd6984712748038f15b16d8271a9dfb49ee6792c775d7268daefca" origin="Meguviz family 1.2.3 staging; re-verify against Maven Central after publication"/>
+            <sha256 value="f51148664b1d8e46e9bf5dc6086e56e1c23189f92981f961674b44f754638bef" origin="Meguviz family 1.2.3 staging; re-verify against Maven Central after publication"/>
          </artifact>
          <artifact name="meguviz-android-lifecycle-1.2.3.pom">
             <sha256 value="ecc871cb394d324af49231c74aad79a5b8c24bbfff145a855c630df0f920e88e" origin="Meguviz family 1.2.3 staging; re-verify against Maven Central after publication"/>
@@ -1788,10 +1788,10 @@
       </component>
       <component group="io.github.jichuo1.meguviz" name="meguviz-android-runtime" version="1.2.3">
          <artifact name="meguviz-android-runtime-1.2.3.aar">
-            <sha256 value="f9bac42dd331d7aea284f78c578c1acd642558fadf5904004b7480296dc676f9" origin="Meguviz family 1.2.3 staging; re-verify against Maven Central after publication"/>
+            <sha256 value="ae14c5b84c9b3d6379a063e181a90c7b614b3a92e1d8990bfc7e9a88c0ee2dea" origin="Meguviz family 1.2.3 staging; re-verify against Maven Central after publication"/>
          </artifact>
          <artifact name="meguviz-android-runtime-1.2.3.module">
-            <sha256 value="7cc81ee2a617d77d1b51021cb815e6eb1740602d6c25ecf6adf132b390feec44" origin="Meguviz family 1.2.3 staging; re-verify against Maven Central after publication"/>
+            <sha256 value="e739ff0e2e629cbf1e42d7766b8d2c09391c6ed40cdd739b3b4d1c8bac34158c" origin="Meguviz family 1.2.3 staging; re-verify against Maven Central after publication"/>
          </artifact>
          <artifact name="meguviz-android-runtime-1.2.3.pom">
             <sha256 value="3c07cb1897644059736015664d739e314e0aa60fd770a2718b273b587b70d2f1" origin="Meguviz family 1.2.3 staging; re-verify against Maven Central after publication"/>
@@ -1799,10 +1799,10 @@
       </component>
       <component group="io.github.jichuo1.meguviz" name="meguviz-android-window" version="1.2.3">
          <artifact name="meguviz-android-window-1.2.3.aar">
-            <sha256 value="360c96db229bf46ab182fd0c7576af5107b729d82c179eb7b901b63778344c84" origin="Meguviz family 1.2.3 staging; re-verify against Maven Central after publication"/>
+            <sha256 value="9f000b36f67cbf651dc27eee7dd81e50c7f0a5cab71d60b66dd05369fe9c81c4" origin="Meguviz family 1.2.3 staging; re-verify against Maven Central after publication"/>
          </artifact>
          <artifact name="meguviz-android-window-1.2.3.module">
-            <sha256 value="4abec35b76f0cef7290c3d67bc4ba3da3c074573f344a227b70609d8e4f0b817" origin="Meguviz family 1.2.3 staging; re-verify against Maven Central after publication"/>
+            <sha256 value="342ab24e75f89095f122e4bfddd223500d746d70d31c1477396d1a4919e48289" origin="Meguviz family 1.2.3 staging; re-verify against Maven Central after publication"/>
          </artifact>
          <artifact name="meguviz-android-window-1.2.3.pom">
             <sha256 value="11e4deb79920a518a77483ae820d9ca856ea89c955379a50c6cb9f53aca9f361" origin="Meguviz family 1.2.3 staging; re-verify against Maven Central after publication"/>

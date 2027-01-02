@@ -30,9 +30,9 @@ public final class FrameTick {
         this.sequence = sequence;
         this.frameTimeNanos = frameTimeNanos;
         this.hasDeadline = hasDeadline;
-        this.hasPresentation = hasDeadline;
+        this.hasPresentation = hasDeadline && expectedPresentationNanos > 0L;
         this.deadlineNanos = hasDeadline ? deadlineNanos : 0L;
-        this.expectedPresentationNanos = hasDeadline ? expectedPresentationNanos : 0L;
+        this.expectedPresentationNanos = this.hasPresentation ? expectedPresentationNanos : 0L;
     }
 
     public long sequence() { return sequence; }

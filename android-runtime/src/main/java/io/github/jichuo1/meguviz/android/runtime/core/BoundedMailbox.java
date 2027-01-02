@@ -41,6 +41,9 @@ public final class BoundedMailbox implements AutoCloseable {
     private static final int MAX_FREE_POOL = 64;
     /** Aligned with FrameScheduler and UiScheduler fixed 1ms platform tail reserve. */
     private static final long DEADLINE_RESERVE_NANOS = 1_000_000L;
+    private static final long ADAPTIVE_FAST_STEP_NANOS = 16_000L;
+    private static final long ADAPTIVE_NEAR_DEADLINE_NANOS = 256_000L;
+    private static final int ADAPTIVE_MAX_STRIDE = 4;
     private static final int SHRINK_HIGH_WATERMARK = 256;
     private static final int SHRINK_TARGET_CAPACITY = 64;
 
@@ -281,7 +284,10 @@ public final class BoundedMailbox implements AutoCloseable {
         if (handle == null) return rejection(admission);
         Throwable failure = release(replaced);
         if (failure != null) failClosed(failure);
-        else post(dispatch);
+        else if (dispatch != null) {
+            if (replaced == null && owner.isOwnerThread()) requestFrameInline();
+            else post(dispatch);
+        }
         return handle;
     }
 
@@ -302,7 +308,10 @@ public final class BoundedMailbox implements AutoCloseable {
         if (admission != Admission.ACCEPTED && admission != Admission.REPLACED) return admission;
         Throwable failure = release(replaced);
         if (failure != null) failClosed(failure);
-        else post(dispatch);
+        else if (dispatch != null) {
+            if (replaced == null && owner.isOwnerThread()) requestFrameInline();
+            else post(dispatch);
+        }
         return admission;
     }
 
@@ -603,11 +612,15 @@ public final class BoundedMailbox implements AutoCloseable {
      */
     private int admitAll(Offers batch, boolean unexposed) {
         // On the owner thread a posted wakeup runs inline (it requests the frame), so it must run
-        // right after the offer that armed it. Elsewhere posting only enqueues it; deferring the post
-        // to the next point where caller code runs keeps it before that code, as per item.
+        // right after the offer that armed it. When the scheduler is already scheduled or draining,
+        // marking the channel pending needs no driver call and stays inside the current lock.
         boolean inline = owner.isOwnerThread();
-        int index = 0;
         int size = batch.size;
+        if (closed || admissionClosedByScopeOrParent()) {
+            rejectClosedRemaining(batch, 0, size);
+            return 0;
+        }
+        int index = 0;
         int accepted = 0;
         Signal deferred = null;
         while (index < size) {
@@ -633,17 +646,57 @@ public final class BoundedMailbox implements AutoCloseable {
                         accepted++;
                         if (!unexposed) batch.handles[current] = admitted;
                     }
-                    if (terminated != null || (wake != null && inline)) { replaced = terminated; dispatch = wake; break; }
-                    if (wake != null) deferred = wake;
+                    if (terminated != null) {
+                        replaced = terminated;
+                        dispatch = wake;
+                        break;
+                    }
+                    if (wake != null) {
+                        if (inline) {
+                            if (!channel.tryMarkPendingIfScheduled()) {
+                                dispatch = wake;
+                                break;
+                            }
+                        } else {
+                            deferred = wake;
+                        }
+                    }
                 }
             }
-            post(deferred);
-            deferred = null;
+            if (deferred != null) {
+                post(deferred);
+                deferred = null;
+            }
             Throwable failure = release(replaced);
-            if (failure != null) failClosed(failure);
-            else post(dispatch);
+            if (failure != null) {
+                failClosed(failure);
+            } else if (dispatch != null) {
+                if (inline && replaced == null) requestFrameInline();
+                else post(dispatch);
+            }
+            if (index < size && (closed || admissionClosedByScopeOrParent())) {
+                rejectClosedRemaining(batch, index, size);
+                break;
+            }
         }
         return accepted;
+    }
+
+    private void rejectClosedRemaining(Offers batch, int start, int size) {
+        for (int current = start; current < size; current++) {
+            Slot slot = batch.slots[current];
+            WorkToken token = batch.tokens[current];
+            batch.admissions[current] = ((batch.states[current] && (slot == null || slot.mailboxIdentity != identity))
+                    || token.scope != scope)
+                    ? Admission.UNSUPPORTED
+                    : Admission.REJECTED_CLOSED;
+        }
+    }
+
+    private void requestFrameInline() {
+        if (closed || admissionClosedByScopeOrParent()) return;
+        try { channel.requestFrame(); }
+        catch (Throwable failure) { failClosed(failure); }
     }
 
     private boolean hasWorkLocked() { return !stateQueue.isEmpty() || !commands.isEmpty(); }
@@ -731,6 +784,10 @@ public final class BoundedMailbox implements AutoCloseable {
                 if (afterExtract != null) afterExtract.run();
                 boolean deadlineActive = tick != null && tick.hasDeadline();
                 boolean ranCommand = false;
+                int clockStride = 1;
+                int clockCountdown = 0;
+                long lastClockSample = 0L;
+                boolean hasClockSample = false;
                 for (int i = 0; i < drained; i++) {
                     WorkHandle item = batch.get(i);
                     if (closed) break;
@@ -738,12 +795,29 @@ public final class BoundedMailbox implements AutoCloseable {
                         // Guarantee states never starve commands: allow at least one pending command
                         // to advance even after the frame budget expires.
                         boolean allowFirstCommand = !ranCommand && (item.flags & FLAG_STATE) == 0;
-                        if (!allowFirstCommand
-                                && tick.workBudgetNanosOr(System.nanoTime(), DEADLINE_RESERVE_NANOS, 1L) == 0L) {
-                            synchronized (lock) {
-                                requeueRemainingLocked(batch, i, drained);
+                        if (allowFirstCommand) {
+                            if (clockCountdown > 0) clockCountdown--;
+                        } else if (clockCountdown > 0) {
+                            clockCountdown--;
+                        } else {
+                            long now = System.nanoTime();
+                            long remaining = tick.workBudgetNanosOr(now, DEADLINE_RESERVE_NANOS, 1L);
+                            if (remaining == 0L) {
+                                synchronized (lock) {
+                                    requeueRemainingLocked(batch, i, drained);
+                                }
+                                break;
                             }
-                            break;
+                            long prevStep = hasClockSample ? Math.max(0L, now - lastClockSample) : Long.MAX_VALUE;
+                            lastClockSample = now;
+                            hasClockSample = true;
+                            if (prevStep < ADAPTIVE_FAST_STEP_NANOS && remaining > ADAPTIVE_NEAR_DEADLINE_NANOS) {
+                                if (clockStride < ADAPTIVE_MAX_STRIDE) clockStride++;
+                                clockCountdown = clockStride - 1;
+                            } else {
+                                clockStride = 1;
+                                clockCountdown = 0;
+                            }
                         }
                     }
                     if ((item.flags & FLAG_STATE) == 0) ranCommand = true;

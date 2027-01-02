@@ -10,6 +10,7 @@ package io.github.jichuo1.meguviz.android.runtime.platform;
 
 import android.content.Context;
 import android.os.Build;
+import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
@@ -18,13 +19,29 @@ import java.util.function.LongConsumer;
 
 /** Observation-only API 37.2 memory-budget bridge. It never chooses or changes a process/package budget. */
 public abstract class MemoryBudgetObserver implements AutoCloseable {
-    private static volatile Looper sharedLooper;
+    private static final Object SHARED_LOCK = new Object();
+    private static HandlerThread sharedThread;
+    private static Looper sharedLooper;
+    private static Handler sharedHandler;
+    private static int sharedSubscribers;
 
     private final Looper looper;
 
     MemoryBudgetObserver(Looper looper) { this.looper = looper; }
 
     final Looper looper() { return looper; }
+
+    static final class SharedLooperLease {
+        final HandlerThread thread;
+        final Looper looper;
+        final Handler handler;
+
+        SharedLooperLease(HandlerThread thread, Looper looper, Handler handler) {
+            this.thread = thread;
+            this.looper = looper;
+            this.handler = handler;
+        }
+    }
 
     /**
      * Registers a process over-budget listener on the process-shared background daemon observer
@@ -101,27 +118,45 @@ public abstract class MemoryBudgetObserver implements AutoCloseable {
         return MemoryBudgetApi37.observe(context, looper, callback, true);
     }
 
-    static Looper sharedObserverLooper() {
-        Looper current = sharedLooper;
-        if (current != null) {
-            Thread thread = current.getThread();
-            if (thread != null && thread.isAlive()) return current;
-        }
-        synchronized (MemoryBudgetObserver.class) {
-            current = sharedLooper;
-            if (current != null) {
-                Thread thread = current.getThread();
-                if (thread != null && thread.isAlive()) return current;
+    static SharedLooperLease acquireSharedLooper() {
+        synchronized (SHARED_LOCK) {
+            if (sharedThread != null && sharedThread.isAlive() && sharedLooper != null && sharedHandler != null) {
+                sharedSubscribers++;
+                return new SharedLooperLease(sharedThread, sharedLooper, sharedHandler);
             }
             HandlerThread thread = new HandlerThread("meguviz-memory-budget", Process.THREAD_PRIORITY_BACKGROUND);
             thread.setDaemon(true);
             thread.start();
             Looper created = thread.getLooper();
             if (created == null) {
+                thread.quit();
                 throw new IllegalStateException("Shared memory-budget HandlerThread failed to prepare a Looper");
             }
+            Handler handler = new Handler(created);
+            sharedThread = thread;
             sharedLooper = created;
-            return created;
+            sharedHandler = handler;
+            sharedSubscribers = 1;
+            return new SharedLooperLease(thread, created, handler);
+        }
+    }
+
+    static void releaseSharedLooper(SharedLooperLease lease) {
+        if (lease == null) return;
+        HandlerThread toQuit = null;
+        synchronized (SHARED_LOCK) {
+            if (sharedThread == lease.thread) {
+                if (sharedSubscribers > 0) sharedSubscribers--;
+                if (sharedSubscribers == 0) {
+                    toQuit = sharedThread;
+                    sharedThread = null;
+                    sharedLooper = null;
+                    sharedHandler = null;
+                }
+            }
+        }
+        if (toQuit != null) {
+            toQuit.quitSafely();
         }
     }
 

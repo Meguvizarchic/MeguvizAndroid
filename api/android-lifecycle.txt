@@ -16,6 +16,8 @@ class io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters$1 implements
   public boolean trySetStarted(boolean);
   public void own(io.github.jichuo1.meguviz.android.runtime.core.Registration);
   public void close();
+  public void attachExtras();
+  public void detachExtras();
 }
 Compiled from "LifecycleAdapters.java"
 class io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters$2 implements io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters$BindingTarget {
@@ -45,6 +47,8 @@ interface io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters$BindingT
   public abstract boolean trySetStarted(boolean);
   public abstract void own(io.github.jichuo1.meguviz.android.runtime.core.Registration);
   public abstract void close();
+  public default void attachExtras();
+  public default void detachExtras();
 }
 Compiled from "ManualWindowOwner.java"
 public final class io.github.jichuo1.meguviz.android.lifecycle.ManualWindowOwner implements java.lang.AutoCloseable {

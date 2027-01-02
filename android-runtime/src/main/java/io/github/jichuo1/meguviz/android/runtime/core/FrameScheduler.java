@@ -263,12 +263,13 @@ public final class FrameScheduler implements AutoCloseable {
                 }
             }
         }
-        if (size > 0) cursor = (start + 1) % size;
+        int firstDeferred = -1;
         Throwable primary = null;
         try {
             if (count > 0) {
                 int remaining = globalQuota;
                 boolean executed = false;
+                boolean budgetExhausted = false;
                 FrameTick tick = new FrameTick(++sequence, time, hasDeadline, deadline, presentation);
                 for (int index = 0; index < count; index++) {
                     BatchEntry entry = batch[index];
@@ -276,9 +277,15 @@ public final class FrameScheduler implements AutoCloseable {
                     if (closed) break;
                     entry.processed = true;
                     if (channel.callback == null || entry.cancellation != channel.cancellation) continue;
-                    if (remaining == 0) { markPending(channel); continue; }
+                    if (remaining == 0 || budgetExhausted) {
+                        if (firstDeferred < 0) firstDeferred = channel.index;
+                        markPending(channel);
+                        continue;
+                    }
                     if (executed && hasDeadline
                             && tick.workBudgetNanosOr(System.nanoTime(), DEADLINE_RESERVE_NANOS, 1L) == 0L) {
+                        budgetExhausted = true;
+                        if (firstDeferred < 0) firstDeferred = channel.index;
                         markPending(channel);
                         continue;
                     }
@@ -304,10 +311,18 @@ public final class FrameScheduler implements AutoCloseable {
             draining = wasDraining;
             for (int index = 0; index < count; index++) {
                 BatchEntry entry = batch[index];
-                if (!entry.processed && entry.channel.callback != null && entry.cancellation == entry.channel.cancellation)
+                if (!entry.processed && entry.channel.callback != null && entry.cancellation == entry.channel.cancellation) {
+                    if (firstDeferred < 0) firstDeferred = entry.channel.index;
                     markPending(entry.channel);
+                }
                 // Drop the channel reference so a closed or replaced channel is never retained.
                 entry.channel = null;
+            }
+            int currentSize = channels.size();
+            if (currentSize > 0) {
+                cursor = firstDeferred >= 0 ? firstDeferred % currentSize : (start + 1) % currentSize;
+            } else {
+                cursor = 0;
             }
             if (reusing && !closed) {
                 if (batchEntries.length >= SHRINK_MIN_LENGTH && channels.size() * 4 <= batchEntries.length) {
@@ -403,6 +418,16 @@ public final class FrameScheduler implements AutoCloseable {
             owner.checkOwner();
             if (callback == null || scheduler == null || scheduler.closed) throw new IllegalStateException("Frame channel closed: the channel (or its scheduler) is already closed, so listeners and frame requests are refused. Open a new channel with openChannel().");
             scheduler.markPending(this); scheduler.schedule();
+        }
+        /**
+         * Marks this channel pending without invoking the driver when the scheduler already has a
+         * frame scheduled or is currently draining on the owner thread.
+         */
+        boolean tryMarkPendingIfScheduled() {
+            if (!owner.isOwnerThread() || callback == null || scheduler == null || scheduler.closed) return false;
+            if (!scheduler.scheduled && !scheduler.draining) return false;
+            scheduler.markPending(this);
+            return true;
         }
         /** Clears any pending request on this channel and unregisters the driver callback if no channel remains dirty. */
         public void cancelPending() {

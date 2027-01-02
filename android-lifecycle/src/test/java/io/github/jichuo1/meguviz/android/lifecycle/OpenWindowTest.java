@@ -124,4 +124,64 @@ public class OpenWindowTest {
             assertThrows(NullPointerException.class, () -> LifecycleAdapters.openWindow((ComponentActivity) null, WindowSession.Permission.OBSERVE));
         } finally { session.close(); controller.pause().stop().destroy(); }
     }
+
+    @Test public void openWindowAndBindWindowAutoForwardConfigurationChangesAndUnregisterOnClose() {
+        ActivityController<ComponentActivity> controller = Robolectric.buildActivity(ComponentActivity.class).setup().visible();
+        ComponentActivity activity = controller.get();
+        FrameLayout root = new FrameLayout(activity);
+        android.content.res.Configuration localConfig = new android.content.res.Configuration(activity.getResources().getConfiguration());
+        localConfig.fontScale = 1.0f;
+        android.view.ContextThemeWrapper local = new android.view.ContextThemeWrapper(activity, android.R.style.Theme_Material_Light);
+        local.applyOverrideConfiguration(localConfig);
+        View child = new View(local);
+        root.addView(child);
+        activity.setContentView(root);
+
+        WindowSession session = LifecycleAdapters.openWindow(activity, WindowSession.Permission.OBSERVE);
+        WindowSession manualSession = WindowSession.open(activity.getWindow(), activity, "manual-cfg", WindowSession.Permission.OBSERVE);
+        io.github.jichuo1.meguviz.android.runtime.core.Registration manualReg = LifecycleAdapters.bindWindow(activity, manualSession);
+        try {
+            ViewScope childScope = session.scope(child, "child-cfg");
+            io.github.jichuo1.meguviz.android.runtime.resources.ResourceState.Token sessionBefore =
+                    session.resources().state().token(io.github.jichuo1.meguviz.android.runtime.resources.ResourceState.RESOURCES);
+            io.github.jichuo1.meguviz.android.runtime.resources.ResourceState.Token childBefore =
+                    childScope.resources().state().token(io.github.jichuo1.meguviz.android.runtime.resources.ResourceState.RESOURCES);
+            io.github.jichuo1.meguviz.android.runtime.resources.ResourceState.Token manualBefore =
+                    manualSession.resources().state().token(io.github.jichuo1.meguviz.android.runtime.resources.ResourceState.RESOURCES);
+
+            android.content.res.Configuration updated = new android.content.res.Configuration(activity.getResources().getConfiguration());
+            updated.fontScale = 1.75f;
+            activity.getResources().getConfiguration().fontScale = 1.75f;
+            local.getResources().getConfiguration().fontScale = 1.75f;
+            activity.onConfigurationChanged(updated);
+
+            assertFalse("openWindow must refresh window resources on configuration change",
+                    session.resources().state().isCurrent(sessionBefore));
+            assertFalse("openWindow must refresh ownsResources child ViewScope on configuration change",
+                    childScope.resources().state().isCurrent(childBefore));
+            assertFalse("bindWindow must refresh window resources on configuration change",
+                    manualSession.resources().state().isCurrent(manualBefore));
+
+            // Closing the registration removes the config listener so later changes are ignored.
+            io.github.jichuo1.meguviz.android.runtime.resources.ResourceState.Token afterUnbind =
+                    manualSession.resources().state().token(io.github.jichuo1.meguviz.android.runtime.resources.ResourceState.RESOURCES);
+            manualReg.close();
+            android.content.res.Configuration updatedAgain = new android.content.res.Configuration(activity.getResources().getConfiguration());
+            updatedAgain.fontScale = 2.0f;
+            activity.getResources().getConfiguration().fontScale = 2.0f;
+            activity.onConfigurationChanged(updatedAgain);
+            assertTrue("closed bindWindow registration must stop forwarding configuration changes",
+                    manualSession.resources().state().isCurrent(afterUnbind));
+            assertEquals(2.0f, session.resources().state().snapshot().fontScale, 0.001f);
+
+            controller.pause().stop().destroy();
+            assertTrue(session.lifecycle().isClosed());
+            // Dispatching after destroy must be a safe no-op.
+            updatedAgain.fontScale = 2.25f;
+            activity.onConfigurationChanged(updatedAgain);
+        } finally {
+            manualSession.close();
+            session.close();
+        }
+    }
 }

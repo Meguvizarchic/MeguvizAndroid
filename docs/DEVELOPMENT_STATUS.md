@@ -20,21 +20,21 @@
   - `LifecycleScope.onClose(Runnable)`、`LifecycleScope.observeActive(Consumer<Boolean>)`，以及关闭竞态安全状态同步 `trySetAttached(boolean)` / `trySetStarted(boolean)` / `trySetVisible(boolean)`
   - `BindingLease.setOwnerCloseListener(Runnable)` 与 `BoundedMailbox.setOwnerCloseListener(Runnable)`（供 `ViewScope` 内部挂接回收，将公开 `onClose(Runnable)` 完整归还给外部调用方）
   - `MainThreadDispatcher.shared()`、`dispatch(Runnable)`（主线程内联、跨线程投递）以及独立实例构造器的惰性 Looper/Handler 解析
-  - `FrameTick.hasDeadline()`、`deadlineNanosOr(long)`、`expectedPresentationNanosOr(long)`、`workBudgetNanosOr(long, long, long)`
-  - **自适应帧调度与共享 VSync Hub**：`BudgetFrameDriver`（API 33+）与 `ChoreographerDriver` 均按 `Looper` 建立引用计数共享扇出 Hub（`VsyncHub` / `FrameHub`），活跃客户端归零后立即释放静态引用；`FrameScheduler` 在 API 33+ 按 `1 ms` 尾留切片（每帧至少推进 1 个通道），支持 `<=64` 单字 `long` 位图与 `>64` 按需扩展多字 `long[] extraPendingBits` 位图，以及 `batchEntries` 连续 8 帧低水位迟滞缩容
-  - **`BoundedMailbox` 增强**：`tryOfferState(...)`（3/4 参）、`tryOfferCommand(...)`（2/3 参）、`Offers.submitWithoutHandles()`、锁前 `closed`/父域无锁快拒、7 参 `parentScope` 门控构造器、`drain()` API 33+ `1 ms` 尾留切片与每帧首条命令防饿死机制，以及 `Offers` 与 `drainBatch` 超过 `256` 后的高水位缩容（回缩至 `64`）
+  - `FrameTick.hasDeadline()`、`deadlineNanosOr(long)`、`expectedPresentationNanosOr(long)`、`workBudgetNanosOr(long, long, long)`（`hasPresentation()` 同步要求 `expectedPresentationNanos > 0`）
+  - **自适应帧调度与共享 VSync Hub**：`BudgetFrameDriver`（API 33+）与 `ChoreographerDriver` 均按 `Looper` 建立引用计数共享扇出 Hub（`VsyncHub` / `FrameHub`），对主 `Looper` 保留可复用的单一专用槽（空闲时清空全部客户端引用），非主 `Looper` 空闲后立即从表移除回收，并在多客户端间按轮转顺序派发；`FrameScheduler` 在 API 33+ 按 `1 ms` 尾留切片（每帧至少推进 1 个通道），配额或截止时间截断后锁存耗尽态并在下一帧从首个延后通道优先续跑，支持 `<=64` 单字 `long` 位图与 `>64` 按需扩展多字 `long[] extraPendingBits` 位图，以及 `batchEntries` 连续 8 帧低水位迟滞缩容
+  - **`BoundedMailbox` 增强**：`tryOfferState(...)`（3/4 参）、`tryOfferCommand(...)`（2/3 参）、`Offers.submitWithoutHandles()`、锁前 `closed`/父域无锁快拒、7 参 `parentScope` 门控构造器、`drain()` API 33+ `1 ms` 尾留切片（`[1, 4]` 自适应时钟采样步长）与每帧首条命令防饿死机制、owner 线程已排期时直接内联标脏，以及 `Offers` 与 `drainBatch` 超过 `256` 后的高水位缩容（回缩至 `64`）
   - `ResourceState.trimCache(int maxEntries)`、`clearCache()`（按 LRU 裁剪或清空派生值缓存，不推进 `RESOURCES`/`THEME` 代次，也不作废既有令牌）
-  - `MemoryBudgetObserver`：新增共享后台守护 `HandlerThread` 默认重载 `observeProcess(Context, LongConsumer)`、`observePackage(Context, LongConsumer)`、`observeAuto(Context, LongConsumer)`（自动探测可用进程/包级预算），以及显式 Looper 的 `observePackage(Context, Looper, LongConsumer)`；回调收平台阈值 `budgetBytes`（用量在归属 Looper 上读 `snapshot()`），`close()` 支持任意线程且在目标线程已退出时安全注销
-  - `RetiringRegistry` 采用黄金比例线程哈希与互质探查步长；`consumer-rules.pro` 保护 `Atomic*FieldUpdater` 字段名与 API 37.2 `MemoryBudgetApi37` 隔离类（含 `-dontwarn android.app.MemoryBudgetManager*`）
+  - `MemoryBudgetObserver`：新增共享后台守护 `HandlerThread` 默认重载 `observeProcess(Context, LongConsumer)`、`observePackage(Context, LongConsumer)`、`observeAuto(Context, LongConsumer)`（自动探测可用进程/包级预算），以及显式 Looper 的 `observePackage(Context, Looper, LongConsumer)`；同域订阅者按进程/包域单点注册平台监听并扇出，共享后台线程按订阅者引用计数在最后一位关闭时安全退出；回调收平台阈值 `budgetBytes`（用量在归属 Looper 上读 `snapshot()`），`close()` 支持任意线程且在退出中或已死线程场景安全注销
+  - `RetiringRegistry` 采用黄金比例线程哈希与互质探查步长；`consumer-rules.pro` 保护 `Atomic*FieldUpdater` 字段名、API 33 `BudgetFrameDriver`/`ChoreographerDriver` 隔离类与 API 37.2 `MemoryBudgetObserver`/`MemoryBudgetApi37` 防垂直合并（含 `-dontwarn android.app.MemoryBudgetManager*`）
 - **`android-window`**：
-  - `WindowSession.open(Window, Context, Permission)`（3 参默认取 `context.getPackageName()` 命名空间）、`trySetStarted(boolean)`、`trySetVisible(boolean)`、`WindowFrameChannel.isClosed()`、`onClose(Runnable)`
-  - `ViewScope.binding()`（无参等价 `binding(0)`）、`trySetOwnerStarted(boolean)`；`openMailbox(...)` 自动传入 `session.lifecycle()` 作为父域门控，并通过 `setOwnerCloseListener` 归还公开 `onClose()`
-  - `InsetsSlot`：缓存并向迟到注册的 `observe`/`apply*` 立即回放末次 `InsetsSnapshot`；新增子容器重载 `applyPaddingToOwnedContainer(View, int)`、`applyMarginsToOwnedContainer(View, int)`；`InsetsSnapshot.SUPPORTED_TYPES` 纳入 `WindowInsetsCompat.Type.systemOverlays()`（9 类打包 `long[]`）
+  - `WindowSession.open(Window, Context, Permission)`（3 参默认取 `context.getPackageName()` 命名空间）、`trySetStarted(boolean)`、`trySetVisible(boolean)`、`WindowFrameChannel.isClosed()`、`onClose(Runnable)`；构造期优先注册内部 `observeActive`，确保先同步全部子 `ViewScope` 与 `WindowFrameChannel` 再向外部派发激活态变化，且在 window attach 时同步刷新子 `ViewScope` 配置
+  - `ViewScope.binding()`（无参等价 `binding(0)`）、`trySetOwnerStarted(boolean)`；先同步邮箱状态再派发外部 `observeActive`；`openMailbox(...)` 自动传入 `session.lifecycle()` 作为父域门控，并通过 `setOwnerCloseListener` 归还公开 `onClose()`
+  - `InsetsSlot`：缓存并向迟到注册的 `observe`/`apply*` 立即回放末次 `InsetsSnapshot`；新增子容器重载 `applyPaddingToOwnedContainer(View, int)`、`applyMarginsToOwnedContainer(View, int)`；运行期动态切换 LTR/RTL 时翻转物理基线并重基，关闭时按当前方向准确还原；`InsetsSnapshot.SUPPORTED_TYPES` 纳入 `WindowInsetsCompat.Type.systemOverlays()`（9 类打包 `long[]`）
   - `ObserverRegistration.onPreDraw` 关闭时兼顾浮动 `ViewTreeObserver` 合并后的实时清理
   - `Int.toPx(Context|Resources)`、`Float.toPx(Context|Resources)`（零装箱并校验有限值、正密度与溢出，`spToPx` 同理）；`AndroidVersion.S_V2`、`V`、`CINNAMON_BUN`、`API_37`、`isAtLeastApi37()`（`@JvmStatic`）、`isAtLeastFull(int, int)`（`@JvmStatic`）
   - `android-window` 与 `android-lifecycle` 公开参数与返回值全面补齐 `@NonNull`；`consumer-rules.pro` 保护 `PackageManagerApi33` 隔离类
 - **`android-lifecycle`**：
-  - 新增裸 `Activity` 适配器 `LifecycleAdapters.openActivityWindow(Activity, [String,] Permission)` 与 `bindActivityWindow(Activity, WindowSession)`（API 29+ 走局部 `Activity.registerActivityLifecycleCallbacks`，API 27–28 回退 `Application` 按实例过滤，兼容 SDK 37 非空 `Bundle` 签名）；`consumer-rules.pro` 保护 `ActivityCallbacksApi29` 隔离类
+  - `LifecycleAdapters.openWindow` / `bindWindow` 自动探测宿主 `OnConfigurationChangedProvider` 并转发配置变化至 `session.refreshConfiguration()`；`BOUND_SCOPES` 改用弱引用值避免反向强引用；新增裸 `Activity` 适配器 `LifecycleAdapters.openActivityWindow(Activity, [String,] Permission)` 与 `bindActivityWindow(Activity, WindowSession)`（API 29+ 走局部 `Activity.registerActivityLifecycleCallbacks`，API 27–28 回退 `Application` 按实例过滤，覆盖 `onStart()`/`onResume()` 附着竞态并兼容 SDK 37 非空 `Bundle` 签名）；`consumer-rules.pro` 保护 `ActivityCallbacksApi29` 隔离类
 - **`android-resources-loader`**：
   - `prepareApk` 在关闭或故障状态下前置失败返回；`consumer-rules.pro` 保护 `Backend` / `ProviderFactory` / `Api30` / `Api30Providers` 免于 R8 垂直合并
 
@@ -44,7 +44,7 @@
   1. `scripts/test_verification.py` 门禁负例单测；
   2. `dumpApi`、`scripts/verification.py consumer-pin` 与完整 `verifyHost`（四模块单测、Lint、本地候选发布、独立 `samples` R8 混淆构建与消费校验、`api/*.txt` 与已发布 `1.1.0`/`1.2.0` 公开 API 超集校验）；
   3. `benchmarks/host-core/*.java` 纯 JDK 编译校验（确认 `android-runtime/.../core/*.java` 无 AndroidX 泄漏）。
-- **宿主门禁测试清单规模**（见 `verification/required-host-tests.json` 与 `scripts/test_verification.py`）：共 **356 项**（`android-runtime` 136、`android-window` 120、`android-lifecycle` 32、`android-resources-loader` 11、`gate-negatives` 57），四模块 `lintDebug` 要求 0 Error。
+- **宿主门禁测试清单规模**（见 `verification/required-host-tests.json` 与 `scripts/test_verification.py`）：共 **404 项**（`android-runtime` 148、`android-window` 144、`android-lifecycle` 44、`android-resources-loader` 11、`gate-negatives` 57），四模块 `lintDebug` 要求 0 Error。
 - **本地复现命令（要求 `JAVA_HOME` 指向 JDK 25 或 JDK 27）**：
 
 ```bash

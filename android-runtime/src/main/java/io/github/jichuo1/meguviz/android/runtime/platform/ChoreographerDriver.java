@@ -15,10 +15,12 @@ import io.github.jichuo1.meguviz.android.runtime.core.OwnerDispatcher;
 import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Per-{@link Looper} reference-counted {@link Choreographer.FrameCallback} hub, registering only
- * while dirty work exists and clearing all static references as soon as active clients reach zero.
+ * while dirty work exists. The main {@link Looper} retains one reusable hub slot with all client
+ * references cleared on idle, while non-main {@link Looper} entries are removed on idle.
  */
 public final class ChoreographerDriver implements FrameDriver {
     interface Queue {
@@ -27,8 +29,11 @@ public final class ChoreographerDriver implements FrameDriver {
     }
 
     private static final Object HUBS_LOCK = new Object();
+    private static final AtomicLong NEXT_CLIENT_ID = new AtomicLong();
+    private static FrameHub mainHub;
     private static IdentityHashMap<Looper, FrameHub> hubs;
 
+    private final long clientId = NEXT_CLIENT_ID.incrementAndGet();
     private final OwnerDispatcher owner;
     private final Queue directQueue;
     private final Looper hubLooper;
@@ -135,11 +140,20 @@ public final class ChoreographerDriver implements FrameDriver {
     }
 
     private static FrameHub acquireHub(Looper looper, Choreographer choreographer) {
+        Looper mainLooper = Looper.getMainLooper();
         synchronized (HUBS_LOCK) {
+            if (mainLooper != null && looper == mainLooper) {
+                FrameHub hub = mainHub;
+                if (hub == null || hub.looper != looper || hub.choreographer != choreographer) {
+                    hub = new FrameHub(looper, choreographer, true);
+                    mainHub = hub;
+                }
+                return hub;
+            }
             if (hubs == null) hubs = new IdentityHashMap<>(2);
             FrameHub hub = hubs.get(looper);
             if (hub == null) {
-                hub = new FrameHub(looper, choreographer);
+                hub = new FrameHub(looper, choreographer, false);
                 hubs.put(looper, hub);
             }
             return hub;
@@ -179,20 +193,25 @@ public final class ChoreographerDriver implements FrameDriver {
     }
 
     private static final class FrameHub {
+        private static final int IDLE_RETAIN_BUFFER_LIMIT = 16;
+
         private final Looper looper;
         private final Choreographer choreographer;
+        private final boolean mainLooperSlot;
         private ChoreographerDriver singleClient;
         private ChoreographerDriver[] clients;
         private ChoreographerDriver[] snapshotBuffer;
         private long[] genSnapshotBuffer;
         private int activeCount;
+        private long lastLeadClientId;
         private boolean dispatching;
         private PlatformCallback currentCallback;
         private PlatformCallback spare;
 
-        FrameHub(Looper looper, Choreographer choreographer) {
+        FrameHub(Looper looper, Choreographer choreographer, boolean mainLooperSlot) {
             this.looper = looper;
             this.choreographer = choreographer;
+            this.mainLooperSlot = mainLooperSlot;
         }
 
         private final class PlatformCallback implements Choreographer.FrameCallback {
@@ -308,6 +327,7 @@ public final class ChoreographerDriver implements FrameDriver {
                 ChoreographerDriver only = singleClient;
                 singleClient = null;
                 activeCount = 0;
+                lastLeadClientId = only.clientId;
                 only.pending = false;
                 only.attachedHub = null;
                 Callback target = only.callback;
@@ -348,17 +368,30 @@ public final class ChoreographerDriver implements FrameDriver {
                 genSnap[0] = singleClient.requestGen;
                 singleClient = null;
             } else if (count > 0 && clients != null) {
+                int start = 0;
+                if (count > 1 && lastLeadClientId != 0L) {
+                    for (int i = 0; i < count; i++) {
+                        ChoreographerDriver c = clients[i];
+                        if (c != null && c.clientId == lastLeadClientId) {
+                            start = (i + 1) % count;
+                            break;
+                        }
+                    }
+                }
                 for (int i = 0; i < count; i++) {
-                    ChoreographerDriver c = clients[i];
+                    int src = start + i;
+                    if (src >= count) src -= count;
+                    ChoreographerDriver c = clients[src];
                     snap[i] = c;
                     genSnap[i] = c != null ? c.requestGen : 0L;
-                    clients[i] = null;
+                    clients[src] = null;
                 }
             }
             activeCount = 0;
 
             Throwable first = null;
             Throwable fatal = null;
+            boolean recordedLead = false;
             try {
                 for (int i = 0; i < count; i++) {
                     ChoreographerDriver client = snap[i];
@@ -368,6 +401,10 @@ public final class ChoreographerDriver implements FrameDriver {
                     if (fatal != null) {
                         addClient(client);
                         continue;
+                    }
+                    if (!recordedLead) {
+                        lastLeadClientId = client.clientId;
+                        recordedLead = true;
                     }
                     client.pending = false;
                     client.attachedHub = null;
@@ -401,9 +438,28 @@ public final class ChoreographerDriver implements FrameDriver {
             if (first != null) rethrow(first);
         }
 
+        private void clearClientReferences() {
+            singleClient = null;
+            if (clients != null) {
+                if (clients.length > IDLE_RETAIN_BUFFER_LIMIT) clients = null;
+                else Arrays.fill(clients, null);
+            }
+            if (snapshotBuffer != null) {
+                if (snapshotBuffer.length > IDLE_RETAIN_BUFFER_LIMIT) {
+                    snapshotBuffer = null;
+                    genSnapshotBuffer = null;
+                } else {
+                    Arrays.fill(snapshotBuffer, null);
+                }
+            }
+        }
+
         private void releaseIfIdle() {
             if (!dispatching && activeCount == 0 && currentCallback == null) {
-                removeHub(looper, this);
+                clearClientReferences();
+                if (!mainLooperSlot) {
+                    removeHub(looper, this);
+                }
             }
         }
     }
