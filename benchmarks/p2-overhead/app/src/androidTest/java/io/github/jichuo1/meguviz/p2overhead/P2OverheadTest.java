@@ -23,7 +23,6 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import io.github.jichuo1.meguviz.android.runtime.core.AdapterRegistry;
 import io.github.jichuo1.meguviz.android.runtime.core.FrameDriver;
 import io.github.jichuo1.meguviz.android.runtime.core.FrameScheduler;
-import io.github.jichuo1.meguviz.android.runtime.core.FrameTick;
 import io.github.jichuo1.meguviz.android.runtime.core.RetiringRegistry;
 import io.github.jichuo1.meguviz.android.runtime.platform.BudgetFrameDriver;
 import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher;

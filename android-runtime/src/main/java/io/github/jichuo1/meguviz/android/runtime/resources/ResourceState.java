@@ -32,16 +32,16 @@ public final class ResourceState implements AutoCloseable {
     private boolean closed;
 
     public ResourceState(OwnerDispatcher owner, String namespace, ResourceSnapshot snapshot, int capacity) {
-        if (capacity < 1) throw new IllegalArgumentException("Capacity must be positive");
-        this.owner = Objects.requireNonNull(owner); owner.checkOwner();
-        this.namespace = Objects.requireNonNull(namespace); this.snapshot = Objects.requireNonNull(snapshot);
+        if (capacity < 1) throw new IllegalArgumentException("Capacity must be positive, got " + capacity);
+        this.owner = Objects.requireNonNull(owner, "owner"); owner.checkOwner();
+        this.namespace = Objects.requireNonNull(namespace, "namespace"); this.snapshot = Objects.requireNonNull(snapshot, "snapshot");
         this.capacity = capacity;
         this.cache = new BoundedLru(capacity);
         resources = new EpochDomain(owner); theme = new EpochDomain(owner);
     }
     private void requireOpen() { owner.checkOwner(); if (closed) throw new IllegalStateException("Closed resources: this ResourceState is closed, so the call is refused. A closed state cannot be reopened; create a new ResourceState."); }
     private static void checkMask(int mask) {
-        if (mask == 0 || (mask & ~ALL) != 0) throw new IllegalArgumentException("Explicit resource dependencies required");
+        if (mask == 0 || (mask & ~ALL) != 0) throw new IllegalArgumentException("Explicit resource dependencies required, got mask " + mask);
     }
     public ResourceSnapshot snapshot() { requireOpen(); return snapshot; }
     public String namespace() { return namespace; }
@@ -70,7 +70,7 @@ public final class ResourceState implements AutoCloseable {
         updateAndReport(next);
     }
     boolean updateAndReport(ResourceSnapshot next) {
-        requireOpen(); Objects.requireNonNull(next);
+        requireOpen(); Objects.requireNonNull(next, "next");
         if (snapshot.equals(next)) return false;
         snapshot = next;
         resources.invalidate();
@@ -82,6 +82,32 @@ public final class ResourceState implements AutoCloseable {
     public void invalidateResources() { requireOpen(); resources.invalidate(); evict(RESOURCES); }
     /** Advances the theme epoch and evicts cached values dependent on {@link #THEME}. */
     public void invalidateTheme() { requireOpen(); theme.invalidate(); evict(THEME); }
+    /**
+     * Trims the derived-value LRU cache down to at most {@code maxEntries} least-recently-used
+     * survivors without advancing either {@link EpochDomain} or invalidating outstanding tokens.
+     */
+    public void trimCache(int maxEntries) {
+        requireOpen();
+        if (maxEntries < 0) throw new IllegalArgumentException("maxEntries must be >= 0, got " + maxEntries);
+        if (maxEntries == 0) {
+            cache.clear();
+            return;
+        }
+        if (cache.size() <= maxEntries) return;
+        Iterator<Map.Entry<Key, DerivedValue>> iterator = cache.entrySet().iterator();
+        while (cache.size() > maxEntries && iterator.hasNext()) {
+            iterator.next();
+            iterator.remove();
+        }
+    }
+    /**
+     * Clears all cached derived values without advancing either {@link EpochDomain} or invalidating
+     * outstanding tokens. Subsequent {@link #resolve} calls recompute values on demand.
+     */
+    public void clearCache() {
+        requireOpen();
+        cache.clear();
+    }
     private void evict(int mask) {
         if (cache.isEmpty()) return;
         Iterator<Key> iterator = cache.keySet().iterator();
@@ -96,11 +122,11 @@ public final class ResourceState implements AutoCloseable {
                                             String descriptor, int mask, Class<T> type, Supplier<T> resolve) {
         requireOpen(); checkMask(mask);
         if (!namespace.equals(requestedNamespace)) throw new IllegalArgumentException("Namespace mismatch: resolve() was called with a namespace other than the one this ResourceState was created for. Use the ResourceState of that namespace.");
-        if (version < 1) throw new IllegalArgumentException("Resolver version must be positive");
-        Objects.requireNonNull(resolver);
-        Objects.requireNonNull(descriptor);
-        Objects.requireNonNull(type);
-        Objects.requireNonNull(resolve);
+        if (version < 1) throw new IllegalArgumentException("Resolver version must be positive, got " + version);
+        Objects.requireNonNull(resolver, "resolver");
+        Objects.requireNonNull(descriptor, "descriptor");
+        Objects.requireNonNull(type, "type");
+        Objects.requireNonNull(resolve, "resolve");
         DerivedValue existing;
         lookupKey.set(resolver, version, descriptor, mask, type);
         try { existing = cache.get(lookupKey); }
@@ -108,7 +134,7 @@ public final class ResourceState implements AutoCloseable {
         if (existing != null) return type.cast(existing);
         EpochDomain.Stamp resourcesBefore = (mask & RESOURCES) != 0 ? resources.stamp() : null;
         EpochDomain.Stamp themeBefore = (mask & THEME) != 0 ? theme.stamp() : null;
-        T value = Objects.requireNonNull(resolve.get());
+        T value = Objects.requireNonNull(resolve.get(), "resolved value");
         // Resolver code can reenter or close the scope; never cache its obsolete result.
         if (closed
                 || (resourcesBefore != null && !resources.matches(resourcesBefore))

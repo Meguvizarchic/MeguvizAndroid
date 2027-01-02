@@ -10,15 +10,57 @@ package io.github.jichuo1.meguviz.android.runtime.platform;
 
 import android.content.Context;
 import android.os.Build;
+import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.Process;
 import java.util.Objects;
 import java.util.function.LongConsumer;
 
 /** Observation-only API 37.2 memory-budget bridge. It never chooses or changes a process/package budget. */
 public abstract class MemoryBudgetObserver implements AutoCloseable {
+    private static volatile Looper sharedLooper;
+
     private final Looper looper;
 
     MemoryBudgetObserver(Looper looper) { this.looper = looper; }
+
+    final Looper looper() { return looper; }
+
+    /**
+     * Registers a process over-budget listener on the process-shared background daemon observer
+     * thread (lazily created only on API 37.2+ when {@code MemoryBudgetManager} is available), or
+     * returns {@code null} otherwise. Safe to call {@link #close()} from any thread.
+     */
+    public static MemoryBudgetObserver observeProcess(Context context, LongConsumer callback) {
+        Objects.requireNonNull(context, "context");
+        Objects.requireNonNull(callback, "callback");
+        if (!isSupported()) return null;
+        return MemoryBudgetApi37.observeShared(context, callback, MemoryBudgetApi37.MODE_PROCESS);
+    }
+
+    /**
+     * Registers a package over-budget listener on the process-shared background daemon observer
+     * thread (lazily created only on API 37.2+ when {@code MemoryBudgetManager} is available), or
+     * returns {@code null} otherwise. Safe to call {@link #close()} from any thread.
+     */
+    public static MemoryBudgetObserver observePackage(Context context, LongConsumer callback) {
+        Objects.requireNonNull(context, "context");
+        Objects.requireNonNull(callback, "callback");
+        if (!isSupported()) return null;
+        return MemoryBudgetApi37.observeShared(context, callback, MemoryBudgetApi37.MODE_PACKAGE);
+    }
+
+    /**
+     * Auto-detects configured process and/or package memory budgets on API 37.2+
+     * ({@code budgetBytes != -1L}) and observes every available domain on the process-shared
+     * background daemon thread, or returns {@code null} when unsupported or neither budget exists.
+     */
+    public static MemoryBudgetObserver observeAuto(Context context, LongConsumer callback) {
+        Objects.requireNonNull(context, "context");
+        Objects.requireNonNull(callback, "callback");
+        if (!isSupported()) return null;
+        return MemoryBudgetApi37.observeShared(context, callback, MemoryBudgetApi37.MODE_AUTO);
+    }
 
     /**
      * Registers a process over-budget listener on {@code looper}, or returns {@code null} before
@@ -28,9 +70,9 @@ public abstract class MemoryBudgetObserver implements AutoCloseable {
      * not current memory usage; call {@link #snapshot()} on {@code looper} for current usage and
      * budget values ({@code processUsageBytes} / {@code processBudgetBytes}). Prefer a dedicated
      * background {@link android.os.HandlerThread} {@code looper} over the main looper to avoid
-     * blocking the UI thread during memory reclaim; {@link #snapshot()} and {@link #close()} must
-     * be called on that same {@code looper}. No thread is created. Callback work must be short,
-     * idempotent and limited to resources owned by the caller.</p>
+     * blocking the UI thread during memory reclaim; {@link #snapshot()} must be called on that
+     * same {@code looper}. No thread is created. Callback work must be short, idempotent and
+     * limited to resources owned by the caller.</p>
      */
     public static MemoryBudgetObserver observeProcess(Context context, Looper looper, LongConsumer callback) {
         Objects.requireNonNull(context, "context");
@@ -48,8 +90,8 @@ public abstract class MemoryBudgetObserver implements AutoCloseable {
      * <p>The {@code callback} receives the exceeded package budget threshold ({@code budgetBytes}),
      * not current usage; read {@link #snapshot()} on {@code looper} for {@code packageUsageBytes}
      * and {@code packageBudgetBytes}. Prefer a dedicated background
-     * {@link android.os.HandlerThread} {@code looper}; {@link #snapshot()} and {@link #close()}
-     * must be called on that same {@code looper}.</p>
+     * {@link android.os.HandlerThread} {@code looper}; {@link #snapshot()} must be called on that
+     * same {@code looper}.</p>
      */
     public static MemoryBudgetObserver observePackage(Context context, Looper looper, LongConsumer callback) {
         Objects.requireNonNull(context, "context");
@@ -57,6 +99,30 @@ public abstract class MemoryBudgetObserver implements AutoCloseable {
         Objects.requireNonNull(callback, "callback");
         if (!isSupported()) return null;
         return MemoryBudgetApi37.observe(context, looper, callback, true);
+    }
+
+    static Looper sharedObserverLooper() {
+        Looper current = sharedLooper;
+        if (current != null) {
+            Thread thread = current.getThread();
+            if (thread != null && thread.isAlive()) return current;
+        }
+        synchronized (MemoryBudgetObserver.class) {
+            current = sharedLooper;
+            if (current != null) {
+                Thread thread = current.getThread();
+                if (thread != null && thread.isAlive()) return current;
+            }
+            HandlerThread thread = new HandlerThread("meguviz-memory-budget", Process.THREAD_PRIORITY_BACKGROUND);
+            thread.setDaemon(true);
+            thread.start();
+            Looper created = thread.getLooper();
+            if (created == null) {
+                throw new IllegalStateException("Shared memory-budget HandlerThread failed to prepare a Looper");
+            }
+            sharedLooper = created;
+            return created;
+        }
     }
 
     private static boolean isSupported() {
@@ -68,11 +134,16 @@ public abstract class MemoryBudgetObserver implements AutoCloseable {
     /** Reads process and package values independently; neither includes native graphics/DMA-BUF ownership. */
     public abstract Snapshot snapshot();
 
-    /** Unregisters on the supplied Looper. Repeated calls are harmless. */
+    /** Detaches immediately from any thread and safely unregisters without crashing teardown. Repeated calls are harmless. */
     @Override public abstract void close();
 
     final void checkOwner() {
-        if (Looper.myLooper() != looper) throw new IllegalStateException("Use the observer Looper");
+        if (Looper.myLooper() != looper) {
+            Thread ownerThread = looper.getThread();
+            String ownerName = ownerThread != null ? ownerThread.getName() : "unknown";
+            throw new IllegalStateException("Use the observer Looper (thread: " + ownerName
+                    + "), got: " + Thread.currentThread().getName());
+        }
     }
 
     public static final class Snapshot {

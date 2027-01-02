@@ -10,11 +10,14 @@ public final class io.github.jichuo1.meguviz.android.extensions.AndroidVersion {
   public static final int U;
   public static final int V;
   public static final int BAKLAVA;
+  public static final int CINNAMON_BUN;
+  public static final int API_37;
   public final int getCode();
   public final boolean isAtLeast(int);
   public final boolean isLessThan(int);
   public final boolean isAtMost(int);
-  public final boolean isAtLeastFull(int, int);
+  public static final boolean isAtLeastApi37();
+  public static final boolean isAtLeastFull(int, int);
 }
 Compiled from "MailboxExtensions.kt"
 public final class io.github.jichuo1.meguviz.android.extensions.MailboxExtensionsKt {
@@ -171,7 +174,9 @@ public final class io.github.jichuo1.meguviz.android.window.ViewScope implements
   public io.github.jichuo1.meguviz.android.runtime.resources.ResourceScope resources();
   public android.view.View view();
   public void setOwnerStarted(boolean);
+  public boolean trySetOwnerStarted(boolean);
   public void setVisible(boolean);
+  public io.github.jichuo1.meguviz.android.runtime.core.BindingLease binding();
   public io.github.jichuo1.meguviz.android.runtime.core.BindingLease binding(int);
   public <T extends java.lang.AutoCloseable> T ownBinding(T);
   public io.github.jichuo1.meguviz.android.runtime.core.Registration own(io.github.jichuo1.meguviz.android.runtime.core.Registration);
@@ -197,6 +202,7 @@ final class io.github.jichuo1.meguviz.android.window.WindowCallbackLease$Node {
 }
 Compiled from "WindowSession.java"
 public final class io.github.jichuo1.meguviz.android.window.WindowSession implements java.lang.AutoCloseable {
+  public static io.github.jichuo1.meguviz.android.window.WindowSession open(android.view.Window, android.content.Context, io.github.jichuo1.meguviz.android.window.WindowSession$Permission);
   public static io.github.jichuo1.meguviz.android.window.WindowSession open(android.view.Window, android.content.Context, java.lang.String, io.github.jichuo1.meguviz.android.window.WindowSession$Permission);
   public static io.github.jichuo1.meguviz.android.window.WindowSession open(io.github.jichuo1.meguviz.android.runtime.core.OwnerDispatcher, io.github.jichuo1.meguviz.android.runtime.core.FrameScheduler, android.view.Window, android.content.Context, java.lang.String, io.github.jichuo1.meguviz.android.window.WindowSession$Permission, io.github.jichuo1.meguviz.android.runtime.core.ErrorSink);
   public io.github.jichuo1.meguviz.android.runtime.core.OwnerDispatcher dispatcher();
@@ -210,7 +216,9 @@ public final class io.github.jichuo1.meguviz.android.window.WindowSession implem
   public io.github.jichuo1.meguviz.android.window.ViewScope scope(android.view.View);
   public io.github.jichuo1.meguviz.android.window.ViewScope scope(android.view.View, java.lang.String);
   public void setStarted(boolean);
+  public boolean trySetStarted(boolean);
   public void setVisible(boolean);
+  public boolean trySetVisible(boolean);
   public void refreshConfiguration();
   public io.github.jichuo1.meguviz.android.runtime.core.Registration own(io.github.jichuo1.meguviz.android.runtime.core.Registration);
   public io.github.jichuo1.meguviz.android.window.WindowSession$WindowFrameChannel openFrameChannel(java.lang.Object, io.github.jichuo1.meguviz.android.runtime.core.FrameScheduler$FrameWork, int);

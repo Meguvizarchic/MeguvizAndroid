@@ -35,11 +35,13 @@ public final class io.github.jichuo1.meguviz.android.runtime.core.BindingLease i
   public io.github.jichuo1.meguviz.android.runtime.core.WorkToken token();
   public boolean isClosed();
   public void onClose(java.lang.Runnable);
+  public void setOwnerCloseListener(java.lang.Runnable);
   public void close();
 }
 Compiled from "BoundedMailbox.java"
 public final class io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox implements java.lang.AutoCloseable {
   public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox(io.github.jichuo1.meguviz.android.runtime.core.LifecycleScope, io.github.jichuo1.meguviz.android.runtime.core.FrameScheduler, io.github.jichuo1.meguviz.android.runtime.core.ErrorSink, int, int, int);
+  public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox(io.github.jichuo1.meguviz.android.runtime.core.LifecycleScope, io.github.jichuo1.meguviz.android.runtime.core.LifecycleScope, io.github.jichuo1.meguviz.android.runtime.core.FrameScheduler, io.github.jichuo1.meguviz.android.runtime.core.ErrorSink, int, int, int);
   public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Slot newSlot();
   public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Submission offerState(io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Slot, io.github.jichuo1.meguviz.android.runtime.core.WorkToken, java.lang.Runnable, java.lang.Runnable);
   public io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Submission offerState(io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox$Slot, io.github.jichuo1.meguviz.android.runtime.core.WorkToken, java.lang.Runnable);
@@ -58,6 +60,7 @@ public final class io.github.jichuo1.meguviz.android.runtime.core.BoundedMailbox
   public boolean isClosed();
   public java.lang.Throwable lastFailure();
   public void onClose(java.lang.Runnable);
+  public void setOwnerCloseListener(java.lang.Runnable);
   public void close();
 }
 Compiled from "BoundedMailbox.java"
@@ -216,8 +219,11 @@ public final class io.github.jichuo1.meguviz.android.runtime.core.LifecycleScope
   public boolean isActive();
   public io.github.jichuo1.meguviz.android.runtime.core.LifecycleScope$State state();
   public void setAttached(boolean);
+  public boolean trySetAttached(boolean);
   public void setStarted(boolean);
+  public boolean trySetStarted(boolean);
   public void setVisible(boolean);
+  public boolean trySetVisible(boolean);
   public void rebind();
   public io.github.jichuo1.meguviz.android.runtime.core.BindingLease lease(int, io.github.jichuo1.meguviz.android.runtime.core.EpochDomain...);
   public boolean isCurrent(io.github.jichuo1.meguviz.android.runtime.core.WorkToken);
@@ -320,11 +326,6 @@ final class io.github.jichuo1.meguviz.android.runtime.platform.BudgetFrameDriver
   public void remove(io.github.jichuo1.meguviz.android.runtime.core.FrameDriver$Callback);
 }
 Compiled from "BudgetFrameDriver.java"
-class io.github.jichuo1.meguviz.android.runtime.platform.BudgetFrameDriver$VsyncDriver$1 implements io.github.jichuo1.meguviz.android.runtime.platform.BudgetFrameDriver$VsyncDriver$Queue {
-  public void post(android.view.Choreographer$VsyncCallback);
-  public void remove(android.view.Choreographer$VsyncCallback);
-}
-Compiled from "BudgetFrameDriver.java"
 final class io.github.jichuo1.meguviz.android.runtime.platform.BudgetFrameDriver$VsyncDriver$Pending implements android.view.Choreographer$VsyncCallback {
   public void onVsync(android.view.Choreographer$FrameData);
 }
@@ -333,6 +334,13 @@ interface io.github.jichuo1.meguviz.android.runtime.platform.BudgetFrameDriver$V
   public abstract void post(android.view.Choreographer$VsyncCallback);
   public abstract void remove(android.view.Choreographer$VsyncCallback);
 }
+Compiled from "BudgetFrameDriver.java"
+final class io.github.jichuo1.meguviz.android.runtime.platform.BudgetFrameDriver$VsyncDriver$VsyncHub {
+}
+Compiled from "BudgetFrameDriver.java"
+final class io.github.jichuo1.meguviz.android.runtime.platform.BudgetFrameDriver$VsyncDriver$VsyncHub$PlatformCallback implements android.view.Choreographer$VsyncCallback {
+  public void onVsync(android.view.Choreographer$FrameData);
+}
 Compiled from "ChoreographerDriver.java"
 public final class io.github.jichuo1.meguviz.android.runtime.platform.ChoreographerDriver implements io.github.jichuo1.meguviz.android.runtime.core.FrameDriver {
   public io.github.jichuo1.meguviz.android.runtime.platform.ChoreographerDriver(io.github.jichuo1.meguviz.android.runtime.core.OwnerDispatcher);
@@ -340,9 +348,11 @@ public final class io.github.jichuo1.meguviz.android.runtime.platform.Choreograp
   public void remove(io.github.jichuo1.meguviz.android.runtime.core.FrameDriver$Callback);
 }
 Compiled from "ChoreographerDriver.java"
-class io.github.jichuo1.meguviz.android.runtime.platform.ChoreographerDriver$1 implements io.github.jichuo1.meguviz.android.runtime.platform.ChoreographerDriver$Queue {
-  public void post(android.view.Choreographer$FrameCallback);
-  public void remove(android.view.Choreographer$FrameCallback);
+final class io.github.jichuo1.meguviz.android.runtime.platform.ChoreographerDriver$FrameHub {
+}
+Compiled from "ChoreographerDriver.java"
+final class io.github.jichuo1.meguviz.android.runtime.platform.ChoreographerDriver$FrameHub$PlatformCallback implements android.view.Choreographer$FrameCallback {
+  public void doFrame(long);
 }
 Compiled from "ChoreographerDriver.java"
 final class io.github.jichuo1.meguviz.android.runtime.platform.ChoreographerDriver$Pending implements android.view.Choreographer$FrameCallback {
@@ -357,6 +367,7 @@ Compiled from "MainThreadDispatcher.java"
 public final class io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher implements io.github.jichuo1.meguviz.android.runtime.core.OwnerDispatcher {
   public io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher();
   public static io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher shared();
+  public void dispatch(java.lang.Runnable);
   public boolean isOwnerThread();
   public boolean post(java.lang.Runnable);
   public void remove(java.lang.Runnable);
@@ -370,8 +381,15 @@ Compiled from "MemoryBudgetApi37.java"
 final class io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetApi37$Relay implements android.app.MemoryBudgetManager$OnOverBudgetListener {
   public void onOverBudget(long);
 }
+Compiled from "MemoryBudgetApi37.java"
+final class io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetApi37$UnregisterTask implements java.lang.Runnable {
+  public void run();
+}
 Compiled from "MemoryBudgetObserver.java"
 public abstract class io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver implements java.lang.AutoCloseable {
+  public static io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver observeProcess(android.content.Context, java.util.function.LongConsumer);
+  public static io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver observePackage(android.content.Context, java.util.function.LongConsumer);
+  public static io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver observeAuto(android.content.Context, java.util.function.LongConsumer);
   public static io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver observeProcess(android.content.Context, android.os.Looper, java.util.function.LongConsumer);
   public static io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver observePackage(android.content.Context, android.os.Looper, java.util.function.LongConsumer);
   public abstract io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserver$Snapshot snapshot();
@@ -426,6 +444,8 @@ public final class io.github.jichuo1.meguviz.android.runtime.resources.ResourceS
   public void update(io.github.jichuo1.meguviz.android.runtime.resources.ResourceSnapshot);
   public void invalidateResources();
   public void invalidateTheme();
+  public void trimCache(int);
+  public void clearCache();
   public <T extends io.github.jichuo1.meguviz.android.runtime.resources.ResourceState$DerivedValue> T resolve(java.lang.String, java.lang.String, int, java.lang.String, int, java.lang.Class<T>, java.util.function.Supplier<T>);
   public int cachedCount();
   public void close();

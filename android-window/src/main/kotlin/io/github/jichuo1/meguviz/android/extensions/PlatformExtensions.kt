@@ -8,7 +8,6 @@
 
 package io.github.jichuo1.meguviz.android.extensions
 
-import android.annotation.TargetApi
 import android.app.Dialog
 import android.content.ComponentName
 import android.content.Context
@@ -24,6 +23,7 @@ import android.view.View
 import android.view.Window
 import android.widget.Toast
 import androidx.annotation.ChecksSdkIntAtLeast
+import androidx.annotation.RequiresApi
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
@@ -41,6 +41,8 @@ object AndroidVersion {
     const val U = 34
     const val V = 35
     const val BAKLAVA = 36
+    const val CINNAMON_BUN = 37
+    const val API_37 = CINNAMON_BUN
     /** Current runtime [Build.VERSION.SDK_INT]. */
     val code: Int get() = Build.VERSION.SDK_INT
 
@@ -52,6 +54,11 @@ object AndroidVersion {
     /** Returns `true` when `Build.VERSION.SDK_INT <= target`. */
     fun isAtMost(target: Int): Boolean = Build.VERSION.SDK_INT <= target
 
+    /** Returns `true` when `Build.VERSION.SDK_INT >= 37` ([CINNAMON_BUN]). */
+    @JvmStatic
+    @ChecksSdkIntAtLeast(api = CINNAMON_BUN)
+    fun isAtLeastApi37(): Boolean = Build.VERSION.SDK_INT >= CINNAMON_BUN
+
     /**
      * Checks whether the runtime SDK is at least `major.minor` without touching
      * `Build.VERSION.SDK_INT_FULL` on devices below API 36 (for example
@@ -59,6 +66,7 @@ object AndroidVersion {
      *
      * @throws IllegalArgumentException if `major < 0` or `minor` is outside `0..99_999`.
      */
+    @JvmStatic
     fun isAtLeastFull(major: Int, minor: Int): Boolean {
         require(major >= 0 && minor in 0 until 100_000) { "Invalid SDK version: $major.$minor" }
         if (Build.VERSION.SDK_INT > major) return true
@@ -78,17 +86,37 @@ val PackageInfo.versionCodeCompat: Long
 val Configuration.isUiInNightMode: Boolean
     get() = uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
 
+private fun requireValidDensity(density: Float): Float {
+    require(density.isFinite() && density > 0f) {
+        "Display density must be finite and positive, was $density."
+    }
+    return density
+}
+
 /** Zero-boxing dp-to-px conversion for [Int]; preserves negative layout sentinels and truncates toward zero. */
 fun Int.toPx(context: Context): Int = toPx(context.resources)
 
 /** Zero-boxing dp-to-px conversion for [Int]; preserves negative layout sentinels and truncates toward zero. */
-fun Int.toPx(resources: Resources): Int = if (this >= 0) (this * resources.displayMetrics.density).toInt() else this
+fun Int.toPx(resources: Resources): Int {
+    val density = requireValidDensity(resources.displayMetrics.density)
+    if (this < 0) return this
+    if (this == 0) return 0
+    return (this * density).toInt()
+}
 
-/** Zero-boxing dp-to-px conversion for [Float]; preserves negative layout sentinels. */
+/** Zero-boxing dp-to-px conversion for [Float]; preserves finite negative layout sentinels and normalizes `-0.0f`. */
 fun Float.toPx(context: Context): Float = toPx(context.resources)
 
-/** Zero-boxing dp-to-px conversion for [Float]; preserves negative layout sentinels. */
-fun Float.toPx(resources: Resources): Float = if (this >= 0f) this * resources.displayMetrics.density else this
+/** Zero-boxing dp-to-px conversion for [Float]; preserves finite negative layout sentinels and normalizes `-0.0f`. */
+fun Float.toPx(resources: Resources): Float {
+    require(this.isFinite()) { "dp value must be finite, was $this." }
+    val density = requireValidDensity(resources.displayMetrics.density)
+    if (this == 0f) return 0f
+    if (this < 0f) return this
+    val result = this * density
+    require(result.isFinite()) { "dp-to-px overflow for value=$this, density=$density." }
+    return result
+}
 
 /** Generic dp-to-px conversion for [Long]/[Double]; prefer primitive [Int]/[Float] overloads on hot paths. */
 fun <N : Number> N.toPx(context: Context): N = toPx(context.resources)
@@ -98,18 +126,48 @@ fun <N : Number> N.toPx(resources: Resources): N = dpToPixels(this, resources.di
 
 @Suppress("UNCHECKED_CAST")
 internal fun <N : Number> dpToPixels(value: N, density: Float): N {
+    requireValidDensity(density)
     return when (value) {
-        is Int -> if (value >= 0) (value * density).toInt() else value
-        is Long -> if (value >= 0L) (value.toDouble() * density.toDouble()).toLong() else value
-        is Float -> if (value >= 0f) value * density else value
-        is Double -> if (value >= 0.0) value * density.toDouble() else value
+        is Int -> if (value < 0) value else if (value == 0) 0 else (value * density).toInt()
+        is Long -> if (value < 0L) value else if (value == 0L) 0L else (value.toDouble() * density.toDouble()).toLong()
+        is Float -> {
+            val f = value.toFloat()
+            require(f.isFinite()) { "dp value must be finite, was $f." }
+            if (f == 0f) 0f
+            else if (f < 0f) f
+            else {
+                val result = f * density
+                require(result.isFinite()) { "dp-to-px overflow for value=$f, density=$density." }
+                result
+            }
+        }
+        is Double -> {
+            val d = value.toDouble()
+            require(d.isFinite()) { "dp value must be finite, was $d." }
+            if (d == 0.0) 0.0
+            else if (d < 0.0) d
+            else {
+                val result = d * density.toDouble()
+                require(result.isFinite()) { "dp-to-px overflow for value=$d, density=$density." }
+                result
+            }
+        }
         else -> error("Supported dimension types: Int, Long, Float, Double.")
     } as N
 }
 
 /** Platform sp-to-px conversion retaining modern nonlinear font scaling. Negative sp is not a sentinel. */
-fun Float.spToPx(resources: Resources): Float =
-    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, this, resources.displayMetrics)
+fun Float.spToPx(resources: Resources): Float {
+    require(this.isFinite()) { "sp value must be finite, was $this." }
+    val metrics = resources.displayMetrics
+    requireValidDensity(metrics.density)
+    if (this == 0f) return 0f
+    val result = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, this, metrics)
+    require(result.isFinite() && (if (this > 0f) result >= 0f else result <= 0f)) {
+        "sp-to-px produced invalid result $result for value=$this, density=${metrics.density}."
+    }
+    return if (result == 0f) 0f else result
+}
 
 /** Shows a toast on the main thread only; no background queue is created. Off-main callers must use their owned scheduler. */
 fun Context.toast(message: CharSequence, duration: Int = Toast.LENGTH_SHORT) {
@@ -159,7 +217,7 @@ fun PackageManager.isActivityComponentEnabled(component: ComponentName): Boolean
     return applicationEnabled && effectiveEnabled(getComponentEnabledSetting(component), info.enabled)
 }
 
-@TargetApi(33)
+@RequiresApi(33)
 private object PackageManagerApi33 {
     fun getActivityInfo(packageManager: PackageManager, component: ComponentName): ActivityInfo =
         packageManager.getActivityInfo(

@@ -503,4 +503,154 @@ public class MailboxContractTest {
         assertTrue(box.lastFailure() instanceof IllegalStateException);
         assertEquals(1, runtime.errors.size());
     }
+
+    @Test public void lockFreeRejectSingleBatchDeadlineFairnessParentGateAndOwnerCloseListener() throws Exception {
+        // 1. Lock-free fast rejection after scope.requestClose() and mailbox.close().
+        ControlledRuntime fastRuntime = new ControlledRuntime();
+        LifecycleScope fastScope = fastRuntime.activeScope();
+        FrameScheduler fastScheduler = fastRuntime.scheduler(16);
+        WorkToken fastToken = fastScope.lease(LifecycleScope.ALL).token();
+        BoundedMailbox fastBox = new BoundedMailbox(fastScope, fastScheduler, fastRuntime.errors::add, 2, 2, 4);
+        Slot fastSlot = fastBox.newSlot();
+        ControlledRuntime.background(fastScope::requestClose);
+        assertTrue(fastScope.admissionClosed());
+        assertEquals(Admission.REJECTED_CLOSED, fastBox.offerState(fastSlot, fastToken, () -> fail("closed")).admission());
+        assertEquals(Admission.REJECTED_CLOSED, fastBox.tryOfferState(fastSlot, fastToken, () -> fail("closed")));
+        assertEquals(Admission.REJECTED_CLOSED, fastBox.offerCommand(fastToken, () -> fail("closed")).admission());
+        assertEquals(Admission.REJECTED_CLOSED, fastBox.tryOfferCommand(fastToken, () -> fail("closed")));
+        fastBox.close();
+        assertEquals(Admission.REJECTED_CLOSED, fastBox.tryOfferCommand(fastToken, () -> fail("closed")));
+        fastScheduler.close();
+        fastScope.close();
+
+        // 2. Single-element offerBatch passes action directly without wrapping lambda.
+        BoundedMailbox singleBatchBox = mailbox(2, 4, 4);
+        Runnable rawAction = () -> commits.add(42);
+        WorkHandle singleHandle = singleBatchBox.offerBatch(token, java.util.Collections.singletonList(rawAction), releases::incrementAndGet).handle();
+        java.lang.reflect.Field actionField = WorkHandle.class.getDeclaredField("action");
+        actionField.setAccessible(true);
+        assertSame("single-element offerBatch must avoid wrapper lambda", rawAction, actionField.get(singleHandle));
+        runtime.frame();
+        assertEquals(Arrays.asList(42), commits);
+        assertEquals(1, releases.get());
+        singleBatchBox.close();
+
+        // 3. Deadline-aware drain guarantees states never starve commands and preserves FIFO on requeue.
+        commits.clear();
+        releases.set(0);
+        ControlledRuntime deadlineRuntime = new ControlledRuntime();
+        LifecycleScope deadlineScope = deadlineRuntime.activeScope();
+        WorkToken deadlineToken = deadlineScope.lease(LifecycleScope.ALL).token();
+        FrameDriver.Callback[] pendingFrame = new FrameDriver.Callback[1];
+        FrameDriver deadlineDriver = new FrameDriver() {
+            @Override public boolean request(FrameDriver.Callback callback) { pendingFrame[0] = callback; return true; }
+            @Override public void remove(FrameDriver.Callback callback) { if (pendingFrame[0] == callback) pendingFrame[0] = null; }
+        };
+        FrameScheduler deadlineScheduler = new FrameScheduler(deadlineRuntime, deadlineDriver, deadlineRuntime.errors::add, 8);
+        BoundedMailbox fairBox = new BoundedMailbox(deadlineScope, deadlineScheduler, deadlineRuntime.errors::add, 4, 4, 4);
+        Slot s1 = fairBox.newSlot();
+        Slot s2 = fairBox.newSlot();
+        // Run one command so commandTurn flips to false (next batch starts with state).
+        fairBox.offerCommand(deadlineToken, () -> commits.add(0), releases::incrementAndGet);
+        FrameDriver.Callback warmup = pendingFrame[0];
+        pendingFrame[0] = null;
+        warmup.onFrame(System.nanoTime());
+        assertEquals(Arrays.asList(0), commits);
+
+        fairBox.offerState(s1, deadlineToken, () -> commits.add(10), releases::incrementAndGet);
+        fairBox.offerState(s2, deadlineToken, () -> commits.add(20), releases::incrementAndGet);
+        fairBox.offerCommand(deadlineToken, () -> commits.add(100), releases::incrementAndGet);
+        fairBox.offerCommand(deadlineToken, () -> commits.add(200), releases::incrementAndGet);
+        FrameDriver.Callback expiredCb = pendingFrame[0];
+        pendingFrame[0] = null;
+        long now = System.nanoTime();
+        // Expired deadline: batch is [s1, c1, s2, c2]. s1 runs (i==0), c1 runs (!ranCommand), s2+c2 requeue in order.
+        expiredCb.onFrame(now, now - 1L, now + 16_000_000L);
+        assertEquals("state must not starve first pending command under expired deadline", Arrays.asList(0, 10, 100), commits);
+        assertNotNull("requeued items must keep frame scheduled", pendingFrame[0]);
+        FrameDriver.Callback nextCb = pendingFrame[0];
+        pendingFrame[0] = null;
+        nextCb.onFrame(System.nanoTime());
+        assertEquals("requeued items must drain in FIFO order", Arrays.asList(0, 10, 100, 20, 200), commits);
+        assertEquals(5, releases.get());
+        fairBox.close();
+        deadlineScheduler.close();
+        deadlineScope.close();
+
+        // 4. parentScope admission gating (7-arg constructor): foreign dispatcher rejected, parent requestClose gates offers & execution.
+        ControlledRuntime foreignRuntime = new ControlledRuntime();
+        LifecycleScope foreignParent = foreignRuntime.activeScope();
+        assertThrows(IllegalArgumentException.class,
+                () -> new BoundedMailbox(scope, foreignParent, scheduler, runtime.errors::add, 2, 2, 2));
+        foreignParent.close();
+
+        ControlledRuntime parentRuntime = new ControlledRuntime();
+        LifecycleScope parentScope = parentRuntime.activeScope();
+        LifecycleScope childScope = parentRuntime.activeScope();
+        FrameScheduler parentScheduler = parentRuntime.scheduler(8);
+        WorkToken childToken = childScope.lease(LifecycleScope.ALL).token();
+        BoundedMailbox gatedBox = new BoundedMailbox(childScope, parentScope, parentScheduler, parentRuntime.errors::add, 2, 2, 4);
+        AtomicInteger gatedReleases = new AtomicInteger();
+        WorkHandle extractedCmd = gatedBox.offerCommand(childToken, () -> fail("parent admission closed"), gatedReleases::incrementAndGet).handle();
+        gatedBox.afterExtract = () -> {
+            gatedBox.afterExtract = null;
+            ControlledRuntime.background(parentScope::requestClose);
+        };
+        parentRuntime.frame();
+        assertEquals(Outcome.STALE, extractedCmd.outcome());
+        assertEquals(1, gatedReleases.get());
+        assertEquals(Admission.REJECTED_CLOSED, gatedBox.offerCommand(childToken, () -> fail("closed")).admission());
+        assertEquals(Admission.REJECTED_CLOSED, gatedBox.tryOfferCommand(childToken, () -> fail("closed")));
+        gatedBox.close();
+        parentScheduler.close();
+        childScope.close();
+        parentScope.close();
+
+        // 5. setOwnerCloseListener coexists with public onClose, and freeCount stays bounded by min(64, stateCap+cmdCap).
+        BoundedMailbox hookBox = mailbox(2, 2, 4);
+        for (int i = 0; i < 12; i++) {
+            assertEquals(Admission.ACCEPTED, hookBox.tryOfferCommand(token, () -> { }));
+            runtime.frame();
+        }
+        java.lang.reflect.Field freeCountField = BoundedMailbox.class.getDeclaredField("freeCount");
+        freeCountField.setAccessible(true);
+        int pooled = freeCountField.getInt(hookBox);
+        assertTrue("freeCount must be capped at min(64, stateCap + cmdCap) = 4, got " + pooled, pooled <= 4);
+
+        List<String> hookOrder = new ArrayList<>();
+        hookBox.setOwnerCloseListener(() -> {
+            hookOrder.add("owner");
+            throw new IllegalStateException("owner hook boom");
+        });
+        assertThrows(IllegalStateException.class, () -> hookBox.setOwnerCloseListener(() -> { }));
+        hookBox.onClose(() -> hookOrder.add("public"));
+        hookBox.close();
+        assertEquals(Arrays.asList("owner", "public"), hookOrder);
+        assertEquals("owner hook boom", hookBox.lastFailure().getMessage());
+
+        // 6. cancel() / cancelIdleWake() catches channel.cancelPending() failure and calls failClosed.
+        List<Throwable> cancelErrors = new ArrayList<>();
+        ControlledRuntime cancelRuntime = new ControlledRuntime();
+        LifecycleScope cancelScope = cancelRuntime.activeScope();
+        WorkToken cancelToken = cancelScope.lease(LifecycleScope.ALL).token();
+        boolean[] failRemove = {false};
+        FrameDriver failingRemoveDriver = new FrameDriver() {
+            FrameDriver.Callback pending;
+            @Override public boolean request(FrameDriver.Callback callback) { pending = callback; return true; }
+            @Override public void remove(FrameDriver.Callback callback) {
+                if (pending == callback) pending = null;
+                if (failRemove[0]) { failRemove[0] = false; throw new IllegalStateException("cancel remove boom"); }
+            }
+        };
+        FrameScheduler cancelScheduler = new FrameScheduler(cancelRuntime, failingRemoveDriver, cancelErrors::add, 4);
+        BoundedMailbox cancelBox = new BoundedMailbox(cancelScope, cancelScheduler, cancelErrors::add, 2, 2, 2);
+        WorkHandle handle = cancelBox.offerCommand(cancelToken, () -> fail("cancelled")).handle();
+        failRemove[0] = true;
+        assertEquals(Cancellation.CANCELLED, handle.cancel());
+        assertTrue(cancelBox.isClosed());
+        assertEquals("cancel remove boom", cancelBox.lastFailure().getMessage());
+        assertEquals(1, cancelErrors.size());
+        cancelScheduler.close();
+        cancelScope.close();
+    }
 }

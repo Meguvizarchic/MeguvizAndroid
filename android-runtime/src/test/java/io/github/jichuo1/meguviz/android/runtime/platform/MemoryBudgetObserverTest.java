@@ -42,4 +42,25 @@ public class MemoryBudgetObserverTest {
         assertThrows(NullPointerException.class, () -> MemoryBudgetObserver.observePackage(null, null, null));
         assertThrows(NullPointerException.class, () -> MemoryBudgetObserver.observeProcess(null, null, null));
     }
+
+    @Test public void defaultOverloadsAndPureJvmLazyMainThreadDispatcherWorkSafely() throws Exception {
+        for (String name : new String[] {"observeProcess", "observePackage", "observeAuto"}) {
+            Method method = MemoryBudgetObserver.class.getMethod(name,
+                    android.content.Context.class, java.util.function.LongConsumer.class);
+            assertEquals(MemoryBudgetObserver.class, method.getReturnType());
+        }
+        assertThrows(NullPointerException.class, () -> MemoryBudgetObserver.observeProcess(null, b -> { }));
+        assertThrows(NullPointerException.class, () -> MemoryBudgetObserver.observePackage(null, b -> { }));
+        assertThrows(NullPointerException.class, () -> MemoryBudgetObserver.observeAuto(null, b -> { }));
+
+        // No shared observer thread is started on pure JVM / pre-37.2 checks.
+        for (Thread t : Thread.getAllStackTraces().keySet()) {
+            assertNotEquals("meguviz-memory-budget", t.getName());
+        }
+
+        // MainThreadDispatcher() must construct lazily on pure JVM without touching Looper.getMainLooper().
+        MainThreadDispatcher lazy = new MainThreadDispatcher();
+        lazy.remove(null);
+        lazy.remove(() -> { });
+    }
 }

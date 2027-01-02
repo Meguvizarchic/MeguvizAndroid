@@ -284,6 +284,50 @@ class ExtensionsGoldenTest {
         assertThrows(IllegalArgumentException::class.java) { AndroidVersion.isAtLeastFull(37, 100_000) }
     }
 
+    @Test fun api37ConstantsAndNonFiniteNegativeZeroOrInvalidDensityAreRejected() {
+        assertEquals(37, AndroidVersion.CINNAMON_BUN)
+        assertEquals(37, AndroidVersion.API_37)
+        assertEquals(Build.VERSION.SDK_INT >= 37, AndroidVersion.isAtLeastApi37())
+        assertTrue(java.lang.reflect.Modifier.isStatic(
+            AndroidVersion::class.java.getMethod("isAtLeastApi37").modifiers))
+        assertTrue(java.lang.reflect.Modifier.isStatic(
+            AndroidVersion::class.java.getMethod("isAtLeastFull", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType).modifiers))
+
+        // -0.0f / -0.0 normalize to +0.0 without sign bit.
+        assertEquals(0, java.lang.Float.floatToRawIntBits((-0.0f).toPx(context)))
+        assertEquals(0, java.lang.Float.floatToRawIntBits(dpToPixels(-0.0f, 2f)))
+        assertEquals(0L, java.lang.Double.doubleToRawLongBits(dpToPixels(-0.0, 2f)))
+        assertEquals(0, java.lang.Float.floatToRawIntBits((-0.0f).spToPx(context.resources)))
+
+        // Non-finite inputs and overflow are rejected explicitly.
+        for (bad in floatArrayOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+            assertThrows(IllegalArgumentException::class.java) { bad.toPx(context) }
+            assertThrows(IllegalArgumentException::class.java) { dpToPixels(bad, 2f) }
+            assertThrows(IllegalArgumentException::class.java) { bad.spToPx(context.resources) }
+        }
+        for (badDouble in doubleArrayOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+            assertThrows(IllegalArgumentException::class.java) { dpToPixels(badDouble, 2f) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { dpToPixels(Float.MAX_VALUE, 2f) }
+        assertThrows(IllegalArgumentException::class.java) { dpToPixels(Double.MAX_VALUE, 2f) }
+
+        // Zero, negative, NaN, and infinite display densities are rejected across Int.toPx, Float.toPx, dpToPixels, and spToPx.
+        val metrics = context.resources.displayMetrics
+        val savedDensity = metrics.density
+        try {
+            for (badDensity in floatArrayOf(0f, -1f, -0.0f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+                assertThrows(IllegalArgumentException::class.java) { dpToPixels(10, badDensity) }
+                assertThrows(IllegalArgumentException::class.java) { dpToPixels(10f, badDensity) }
+                metrics.density = badDensity
+                assertThrows(IllegalArgumentException::class.java) { 10.toPx(context.resources) }
+                assertThrows(IllegalArgumentException::class.java) { 10f.toPx(context.resources) }
+                assertThrows(IllegalArgumentException::class.java) { 16f.spToPx(context.resources) }
+            }
+        } finally {
+            metrics.density = savedDensity
+        }
+    }
+
     private fun padding(view: View) = listOf(view.paddingLeft, view.paddingTop, view.paddingRight, view.paddingBottom)
     private fun margins(params: ViewGroup.MarginLayoutParams) =
         listOf(params.leftMargin, params.topMargin, params.rightMargin, params.bottomMargin)

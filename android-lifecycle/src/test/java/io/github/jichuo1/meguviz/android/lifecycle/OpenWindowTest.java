@@ -8,6 +8,7 @@
 
 package io.github.jichuo1.meguviz.android.lifecycle;
 
+import android.annotation.SuppressLint;
 import android.view.View;
 import android.widget.FrameLayout;
 import androidx.activity.ComponentActivity;
@@ -103,7 +104,8 @@ public class OpenWindowTest {
         } finally { owner.close(); controller.pause().stop().destroy(); }
     }
 
-    @Test public void explicitNamespaceIsKeptAndOtherThreadsAreRefused() throws Exception {
+    @Test @SuppressLint("ThreadConstraint")
+    public void explicitNamespaceIsKeptAndOtherThreadsAreRefused() throws Exception {
         ActivityController<ComponentActivity> controller = Robolectric.buildActivity(ComponentActivity.class).setup().visible();
         ComponentActivity activity = controller.get();
         WindowSession session = LifecycleAdapters.openWindow(activity, "module", WindowSession.Permission.APPLY_LOCAL);

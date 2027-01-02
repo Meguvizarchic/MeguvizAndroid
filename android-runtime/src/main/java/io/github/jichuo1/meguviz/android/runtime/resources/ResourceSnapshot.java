@@ -19,9 +19,9 @@ public final class ResourceSnapshot {
     public ResourceSnapshot(int densityDpi, float fontScale, String locales, int layoutDirection,
                             int uiMode, int widthDp, int heightDp, int displayId, String configuration) {
         this.densityDpi = densityDpi; this.fontScale = fontScale;
-        this.locales = Objects.requireNonNull(locales); this.layoutDirection = layoutDirection;
+        this.locales = Objects.requireNonNull(locales, "locales"); this.layoutDirection = layoutDirection;
         this.uiMode = uiMode; this.widthDp = widthDp; this.heightDp = heightDp;
-        this.displayId = displayId; this.configuration = Objects.requireNonNull(configuration);
+        this.displayId = displayId; this.configuration = Objects.requireNonNull(configuration, "configuration");
     }
     @Override public boolean equals(Object other) {
         if (this == other) return true;

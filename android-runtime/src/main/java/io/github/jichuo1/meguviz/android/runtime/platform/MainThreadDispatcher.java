@@ -17,16 +17,43 @@ import java.util.Objects;
 public final class MainThreadDispatcher implements OwnerDispatcher {
     private static volatile MainThreadDispatcher sharedInstance;
 
-    private final Looper looper;
-    private final Handler handler;
+    private volatile Looper looper;
+    private volatile Handler handler;
 
     public MainThreadDispatcher() {
-        this(Looper.getMainLooper());
+        this.looper = null;
+        this.handler = null;
     }
 
     private MainThreadDispatcher(Looper looper) {
         this.looper = Objects.requireNonNull(looper, "Main Looper unavailable");
         this.handler = new Handler(this.looper);
+    }
+
+    private Looper requireLooper() {
+        Looper current = looper;
+        if (current != null) return current;
+        synchronized (this) {
+            current = looper;
+            if (current == null) {
+                current = Objects.requireNonNull(Looper.getMainLooper(), "Main Looper unavailable");
+                looper = current;
+            }
+            return current;
+        }
+    }
+
+    private Handler requireHandler() {
+        Handler current = handler;
+        if (current != null) return current;
+        synchronized (this) {
+            current = handler;
+            if (current == null) {
+                current = new Handler(requireLooper());
+                handler = current;
+            }
+            return current;
+        }
     }
 
     /**
@@ -37,15 +64,30 @@ public final class MainThreadDispatcher implements OwnerDispatcher {
         Looper main = Looper.getMainLooper();
         MainThreadDispatcher current = sharedInstance;
         if (current != null && current.looper == main) return current;
-        MainThreadDispatcher created = new MainThreadDispatcher(main);
-        sharedInstance = created;
-        return created;
+        synchronized (MainThreadDispatcher.class) {
+            current = sharedInstance;
+            if (current != null && current.looper == main) return current;
+            MainThreadDispatcher created = new MainThreadDispatcher(main);
+            sharedInstance = created;
+            return created;
+        }
     }
 
-    @Override public boolean isOwnerThread() { return looper.isCurrentThread(); }
-    @Override public boolean post(Runnable callback) { return handler.post(Objects.requireNonNull(callback)); }
+    /** Runs {@code callback} inline on the main thread, or posts it when invoked from another thread. */
+    public void dispatch(Runnable callback) {
+        Objects.requireNonNull(callback, "callback");
+        if (isOwnerThread()) {
+            callback.run();
+        } else if (!requireHandler().post(callback)) {
+            throw new IllegalStateException("Main Handler rejected callback");
+        }
+    }
+
+    @Override public boolean isOwnerThread() { return requireLooper().isCurrentThread(); }
+    @Override public boolean post(Runnable callback) { return requireHandler().post(Objects.requireNonNull(callback, "callback")); }
     @Override public void remove(Runnable callback) {
         if (callback == null) return;
-        handler.removeCallbacks(callback);
+        Handler current = handler;
+        if (current != null) current.removeCallbacks(callback);
     }
 }

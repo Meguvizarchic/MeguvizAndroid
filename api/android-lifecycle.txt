@@ -2,7 +2,10 @@ Compiled from "LifecycleAdapters.java"
 public final class io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters {
   public static <A extends android.app.Activity & androidx.lifecycle.LifecycleOwner> io.github.jichuo1.meguviz.android.window.WindowSession openWindow(A, io.github.jichuo1.meguviz.android.window.WindowSession$Permission);
   public static <A extends android.app.Activity & androidx.lifecycle.LifecycleOwner> io.github.jichuo1.meguviz.android.window.WindowSession openWindow(A, java.lang.String, io.github.jichuo1.meguviz.android.window.WindowSession$Permission);
+  public static io.github.jichuo1.meguviz.android.window.WindowSession openActivityWindow(android.app.Activity, io.github.jichuo1.meguviz.android.window.WindowSession$Permission);
+  public static io.github.jichuo1.meguviz.android.window.WindowSession openActivityWindow(android.app.Activity, java.lang.String, io.github.jichuo1.meguviz.android.window.WindowSession$Permission);
   public static io.github.jichuo1.meguviz.android.runtime.core.Registration bindWindow(androidx.lifecycle.LifecycleOwner, io.github.jichuo1.meguviz.android.window.WindowSession);
+  public static io.github.jichuo1.meguviz.android.runtime.core.Registration bindActivityWindow(android.app.Activity, io.github.jichuo1.meguviz.android.window.WindowSession);
   public static io.github.jichuo1.meguviz.android.runtime.core.Registration bindViewOwner(androidx.lifecycle.LifecycleOwner, io.github.jichuo1.meguviz.android.window.ViewScope);
   public static io.github.jichuo1.meguviz.android.runtime.core.Registration bindFragmentView(androidx.fragment.app.Fragment, io.github.jichuo1.meguviz.android.window.ViewScope);
 }
@@ -10,7 +13,7 @@ Compiled from "LifecycleAdapters.java"
 class io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters$1 implements io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters$BindingTarget {
   public io.github.jichuo1.meguviz.android.runtime.core.OwnerDispatcher dispatcher();
   public boolean admissionOpen();
-  public void setStarted(boolean);
+  public boolean trySetStarted(boolean);
   public void own(io.github.jichuo1.meguviz.android.runtime.core.Registration);
   public void close();
 }
@@ -18,15 +21,28 @@ Compiled from "LifecycleAdapters.java"
 class io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters$2 implements io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters$BindingTarget {
   public io.github.jichuo1.meguviz.android.runtime.core.OwnerDispatcher dispatcher();
   public boolean admissionOpen();
-  public void setStarted(boolean);
+  public boolean trySetStarted(boolean);
   public void own(io.github.jichuo1.meguviz.android.runtime.core.Registration);
   public void close();
+}
+Compiled from "LifecycleAdapters.java"
+final class io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters$ActivityCallbacksApi29 {
+}
+Compiled from "LifecycleAdapters.java"
+final class io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters$ActivityWindowCallback implements android.app.Application$ActivityLifecycleCallbacks {
+  public void onActivityCreated(android.app.Activity, android.os.Bundle);
+  public void onActivityStarted(android.app.Activity);
+  public void onActivityResumed(android.app.Activity);
+  public void onActivityPaused(android.app.Activity);
+  public void onActivityStopped(android.app.Activity);
+  public void onActivitySaveInstanceState(android.app.Activity, android.os.Bundle);
+  public void onActivityDestroyed(android.app.Activity);
 }
 Compiled from "LifecycleAdapters.java"
 interface io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters$BindingTarget {
   public abstract io.github.jichuo1.meguviz.android.runtime.core.OwnerDispatcher dispatcher();
   public abstract boolean admissionOpen();
-  public abstract void setStarted(boolean);
+  public abstract boolean trySetStarted(boolean);
   public abstract void own(io.github.jichuo1.meguviz.android.runtime.core.Registration);
   public abstract void close();
 }

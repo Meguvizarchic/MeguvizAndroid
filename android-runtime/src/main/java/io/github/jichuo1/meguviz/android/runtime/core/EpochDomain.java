@@ -20,11 +20,13 @@ public final class EpochDomain implements AutoCloseable {
 
     public EpochDomain(OwnerDispatcher owner) { this(owner, 0); }
     EpochDomain(OwnerDispatcher owner, long initialEpoch) {
-        this.owner = Objects.requireNonNull(owner);
+        this.owner = Objects.requireNonNull(owner, "owner");
         owner.checkOwner();
         if (initialEpoch < 0) throw new IllegalArgumentException("Negative epoch: initialEpoch must be >= 0, got " + initialEpoch);
         epoch = initialEpoch;
     }
+
+    OwnerDispatcher owner() { return owner; }
 
     public Stamp stamp() {
         owner.checkOwner();

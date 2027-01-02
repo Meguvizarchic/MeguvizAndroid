@@ -64,13 +64,14 @@ public final class RetiringRegistry<T> {
     private Lease<T> tryAcquireSinglePermit(State<T> owner) {
         PermitStripe[] permits = owner.permits;
         int stripeCount = permits.length;
-        int start = threadStripe(stripeCount);
+        int hash = threadHash();
+        int start = stripeIndex(hash, stripeCount);
+        int step = probeStep(hash, stripeCount);
         while (true) {
             Slot<T> slot = owner.current;
             if (slot == null) return null;
+            int index = start;
             for (int probe = 0; probe < stripeCount; probe++) {
-                int index = start + probe;
-                if (index >= stripeCount) index -= stripeCount;
                 PermitStripe permit = permits[index];
                 if (permit.get() == null && permit.compareAndSet(null, slot)) {
                     // Dekker check: CAS full-fences before reading slot.retired, while retireSlot
@@ -81,6 +82,8 @@ public final class RetiringRegistry<T> {
                     }
                     return new Lease<>(owner, slot, permit);
                 }
+                index += step;
+                if (index >= stripeCount) index -= stripeCount;
             }
             if (!slot.retired) return null;
         }
@@ -89,21 +92,24 @@ public final class RetiringRegistry<T> {
     private Lease<T> tryAcquireStriped(State<T> owner) {
         PermitStripe[] permits = owner.permits;
         int stripeCount = permits.length;
-        int start = threadStripe(stripeCount);
+        int hash = threadHash();
+        int start = stripeIndex(hash, stripeCount);
+        int step = probeStep(hash, stripeCount);
         while (true) {
             Slot<T> slot = owner.current;
             if (slot == null) return null;
             int chosen = -1;
             PermitStripe chosenPermit = null;
+            int index = start;
             for (int probe = 0; probe < stripeCount; probe++) {
-                int index = start + probe;
-                if (index >= stripeCount) index -= stripeCount;
                 PermitStripe permit = permits[index];
                 if (permit.tryClaim()) {
                     chosen = index;
                     chosenPermit = permit;
                     break;
                 }
+                index += step;
+                if (index >= stripeCount) index -= stripeCount;
             }
             if (chosen < 0) return null;
             SlotStripe slotStripe = slot.stripes[chosen];
@@ -115,11 +121,35 @@ public final class RetiringRegistry<T> {
     }
 
     @SuppressWarnings("deprecation")
-    private static int threadStripe(int stripeCount) {
+    private static int threadHash() {
+        long id = Thread.currentThread().getId();
+        return (int) ((id ^ (id >>> 16)) * 0x9E3779B9);
+    }
+
+    private static int stripeIndex(int hash, int stripeCount) {
         if (stripeCount == 1) return 0;
-        int id = (int) Thread.currentThread().getId();
-        if ((stripeCount & (stripeCount - 1)) == 0) return id & (stripeCount - 1);
-        return Integer.remainderUnsigned(id, stripeCount);
+        if ((stripeCount & (stripeCount - 1)) == 0) return hash & (stripeCount - 1);
+        return Integer.remainderUnsigned(hash, stripeCount);
+    }
+
+    private static int probeStep(int hash, int stripeCount) {
+        if (stripeCount <= 2) return 1;
+        if ((stripeCount & (stripeCount - 1)) == 0) return ((hash >>> 16) | 1) & (stripeCount - 1);
+        int step = 1 + Integer.remainderUnsigned(hash >>> 16, stripeCount - 1);
+        while (gcd(step, stripeCount) != 1) {
+            step++;
+            if (step >= stripeCount) step = 1;
+        }
+        return step;
+    }
+
+    private static int gcd(int a, int b) {
+        while (b != 0) {
+            int t = a % b;
+            a = b;
+            b = t;
+        }
+        return a;
     }
 
     public boolean isClosed() {
@@ -128,8 +158,8 @@ public final class RetiringRegistry<T> {
 
     /** Publishes a validated replacement and returns the retired snapshot's release ticket. */
     public Retirement<T> replace(AdapterRegistry<T> replacement, Runnable releaseReplacement) {
-        Objects.requireNonNull(replacement);
-        Objects.requireNonNull(releaseReplacement);
+        Objects.requireNonNull(replacement, "replacement");
+        Objects.requireNonNull(releaseReplacement, "releaseReplacement");
         synchronized (state) {
             if (state.current == null) throw new IllegalStateException("Registry is closed: replace() was refused because this RetiringRegistry is closed and cannot be reopened.");
             if (state.snapshots.containsKey(replacement)) throw new IllegalArgumentException("Snapshot is current or retiring");
@@ -352,8 +382,8 @@ public final class RetiringRegistry<T> {
         volatile boolean retired;
         final SlotStripe[] stripes;
         Slot(AdapterRegistry<T> snapshot, Runnable release, int stripeCount) {
-            this.snapshot = Objects.requireNonNull(snapshot);
-            this.release = Objects.requireNonNull(release);
+            this.snapshot = Objects.requireNonNull(snapshot, "snapshot");
+            this.release = Objects.requireNonNull(release, "release");
             if (stripeCount == 0) {
                 this.stripes = null;
             } else {

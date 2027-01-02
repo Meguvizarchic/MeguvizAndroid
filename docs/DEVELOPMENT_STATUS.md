@@ -10,24 +10,33 @@
 - **当前仓库 / `main` 版本（`1.2.3`）**：
   - **版本号提升**：模块发布版本已由 `1.2.0` 提升至 `1.2.3`（`build.gradle.kts`、`scripts/verification.py` 与 `samples/` 消费者校验同步更新）。
   - **工具链与依赖对齐**：Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0`、`androidx.core:1.19.1`、`androidx.appcompat:1.8.0`、`androidx.lifecycle:lifecycle-runtime:2.8.7`（lockfile 传递解析 `2.10.0`）、`androidx.fragment:1.9.1`（`libs.versions.toml` 与 `samples`），Java 字节码目标维持 Java 17 不变。
-  - **Kotlin 元数据与传递依赖**：`android-window` 现携带 Kotlin `2.5.0` 元数据（`1.2.3` 的 Kotlin 消费方需 Kotlin `2.4+`，推荐 `2.5.0`）；因 AGP 9 内置 Kotlin，四模块候选 POM 均传递引入 `kotlin-stdlib:2.5.0`。纯 Java 消费方无 Kotlin 编译器版本门槛。
+  - **Kotlin 元数据、零 `kotlin-stdlib` 依赖与 R8 保护**：`android-window` 携带 Kotlin `2.5.0` 元数据（`1.2.3` 的 Kotlin 消费方需 Kotlin `2.4+`，推荐 `2.5.0`）并显式声明 `api("org.jetbrains.kotlin:kotlin-stdlib:2.5.0")`；根 `gradle.properties` 已配置 `kotlin.stdlib.default.dependency=false`，使 `android-runtime`、`android-resources-loader` 与 `android-lifecycle` 三个纯 Java 模块自身保持 0 `kotlin-stdlib` 直接依赖（其中 `android-runtime` 与 `android-resources-loader` 传递依赖亦为零 `kotlin-stdlib`）。纯 Java 消费方无 Kotlin 编译器版本门槛。全部四个模块均内置 `consumer-rules.pro`，在 R8 混淆/压缩下开箱保护反射字段更新器与高版本 API 隔离类。
   - **`compileSdk` / `minSdk` 边界**：`android-runtime` 内部以 `compileSdkMinor = 2` 编译 API 37.2 `MemoryBudgetApi37` 并以运行时完整版本检查隔离，其 `aarMetadata.minCompileSdk` 仍保持 `37`、`minSdk 27`，消费方无需升级至 `37.2`。
 - **家族同版本状态**：MeguvizAndroid / MeguvizDrawable / MeguvizUI 的源码发布版本已统一提升至 `1.2.3`，`LumenCoacervationEngine` 源码发布版本已提升至 `1.6.7`；在 `1.2.3` / `1.6.7` 上线 Maven Central 前，Central 上已发布的最新稳定基线仍为 Meguviz 家族 `1.2.0`（含 `meguviz-bom:1.2.0`）与 `lumen-engine:1.6.6`（`lumen-bridge-meguviz-android:1.6.2`），全系列零 JitPack。
 
-## `1.2.3` 相对 Central `1.2.0` 的增量公开 API
+## `1.2.3` 相对 Central `1.2.0` 的增量公开 API 与自适应后端
 
 - **`android-runtime`**：
-  - `LifecycleScope.onClose(Runnable)`、`LifecycleScope.observeActive(Consumer<Boolean>)`
-  - `MainThreadDispatcher.shared()`
+  - `LifecycleScope.onClose(Runnable)`、`LifecycleScope.observeActive(Consumer<Boolean>)`，以及关闭竞态安全状态同步 `trySetAttached(boolean)` / `trySetStarted(boolean)` / `trySetVisible(boolean)`
+  - `BindingLease.setOwnerCloseListener(Runnable)` 与 `BoundedMailbox.setOwnerCloseListener(Runnable)`（供 `ViewScope` 内部挂接回收，将公开 `onClose(Runnable)` 完整归还给外部调用方）
+  - `MainThreadDispatcher.shared()`、`dispatch(Runnable)`（主线程内联、跨线程投递）以及独立实例构造器的惰性 Looper/Handler 解析
   - `FrameTick.hasDeadline()`、`deadlineNanosOr(long)`、`expectedPresentationNanosOr(long)`、`workBudgetNanosOr(long, long, long)`
-  - `BoundedMailbox.tryOfferState(...)`（3/4 参）、`tryOfferCommand(...)`（2/3 参）、`BoundedMailbox.Offers.submitWithoutHandles()`
-  - `MemoryBudgetObserver.observePackage(Context, Looper, LongConsumer)`（并修正回调形参与 Javadoc：回调收平台阈值 `budgetBytes`，用量读 `snapshot()`，推荐后台 `HandlerThread` Looper）
+  - **自适应帧调度与共享 VSync Hub**：`BudgetFrameDriver`（API 33+）与 `ChoreographerDriver` 均按 `Looper` 建立引用计数共享扇出 Hub（`VsyncHub` / `FrameHub`），活跃客户端归零后立即释放静态引用；`FrameScheduler` 在 API 33+ 按 `1 ms` 尾留切片（每帧至少推进 1 个通道），支持 `<=64` 单字 `long` 位图与 `>64` 按需扩展多字 `long[] extraPendingBits` 位图，以及 `batchEntries` 连续 8 帧低水位迟滞缩容
+  - **`BoundedMailbox` 增强**：`tryOfferState(...)`（3/4 参）、`tryOfferCommand(...)`（2/3 参）、`Offers.submitWithoutHandles()`、锁前 `closed`/父域无锁快拒、7 参 `parentScope` 门控构造器、`drain()` API 33+ `1 ms` 尾留切片与每帧首条命令防饿死机制，以及 `Offers` 与 `drainBatch` 超过 `256` 后的高水位缩容（回缩至 `64`）
+  - `ResourceState.trimCache(int maxEntries)`、`clearCache()`（按 LRU 裁剪或清空派生值缓存，不推进 `RESOURCES`/`THEME` 代次，也不作废既有令牌）
+  - `MemoryBudgetObserver`：新增共享后台守护 `HandlerThread` 默认重载 `observeProcess(Context, LongConsumer)`、`observePackage(Context, LongConsumer)`、`observeAuto(Context, LongConsumer)`（自动探测可用进程/包级预算），以及显式 Looper 的 `observePackage(Context, Looper, LongConsumer)`；回调收平台阈值 `budgetBytes`（用量在归属 Looper 上读 `snapshot()`），`close()` 支持任意线程且在目标线程已退出时安全注销
+  - `RetiringRegistry` 采用黄金比例线程哈希与互质探查步长；`consumer-rules.pro` 保护 `Atomic*FieldUpdater` 字段名与 API 37.2 `MemoryBudgetApi37` 隔离类（含 `-dontwarn android.app.MemoryBudgetManager*`）
 - **`android-window`**：
-  - `WindowSession.WindowFrameChannel.isClosed()`、`onClose(Runnable)`
-  - `InsetsSlot.applyPaddingToOwnedContainer(View, int)`、`applyMarginsToOwnedContainer(View, int)`
-  - `Int.toPx(Context|Resources)`、`Float.toPx(Context|Resources)`（零装箱重载）
-  - `AndroidVersion.S_V2`、`AndroidVersion.V`、`AndroidVersion.isAtLeastFull(int, int)`
-  - `android-window` 与 `android-lifecycle` 公开参数与返回值全面补齐 `@NonNull`（`android-runtime` 与 `android-resources-loader` 严格保持零 AndroidX 依赖）。
+  - `WindowSession.open(Window, Context, Permission)`（3 参默认取 `context.getPackageName()` 命名空间）、`trySetStarted(boolean)`、`trySetVisible(boolean)`、`WindowFrameChannel.isClosed()`、`onClose(Runnable)`
+  - `ViewScope.binding()`（无参等价 `binding(0)`）、`trySetOwnerStarted(boolean)`；`openMailbox(...)` 自动传入 `session.lifecycle()` 作为父域门控，并通过 `setOwnerCloseListener` 归还公开 `onClose()`
+  - `InsetsSlot`：缓存并向迟到注册的 `observe`/`apply*` 立即回放末次 `InsetsSnapshot`；新增子容器重载 `applyPaddingToOwnedContainer(View, int)`、`applyMarginsToOwnedContainer(View, int)`；`InsetsSnapshot.SUPPORTED_TYPES` 纳入 `WindowInsetsCompat.Type.systemOverlays()`（9 类打包 `long[]`）
+  - `ObserverRegistration.onPreDraw` 关闭时兼顾浮动 `ViewTreeObserver` 合并后的实时清理
+  - `Int.toPx(Context|Resources)`、`Float.toPx(Context|Resources)`（零装箱并校验有限值、正密度与溢出，`spToPx` 同理）；`AndroidVersion.S_V2`、`V`、`CINNAMON_BUN`、`API_37`、`isAtLeastApi37()`（`@JvmStatic`）、`isAtLeastFull(int, int)`（`@JvmStatic`）
+  - `android-window` 与 `android-lifecycle` 公开参数与返回值全面补齐 `@NonNull`；`consumer-rules.pro` 保护 `PackageManagerApi33` 隔离类
+- **`android-lifecycle`**：
+  - 新增裸 `Activity` 适配器 `LifecycleAdapters.openActivityWindow(Activity, [String,] Permission)` 与 `bindActivityWindow(Activity, WindowSession)`（API 29+ 走局部 `Activity.registerActivityLifecycleCallbacks`，API 27–28 回退 `Application` 按实例过滤，兼容 SDK 37 非空 `Bundle` 签名）；`consumer-rules.pro` 保护 `ActivityCallbacksApi29` 隔离类
+- **`android-resources-loader`**：
+  - `prepareApk` 在关闭或故障状态下前置失败返回；`consumer-rules.pro` 保护 `Backend` / `ProviderFactory` / `Api30` / `Api30Providers` 免于 R8 垂直合并
 
 ## CI 与宿主验证基线
 
@@ -35,7 +44,7 @@
   1. `scripts/test_verification.py` 门禁负例单测；
   2. `dumpApi`、`scripts/verification.py consumer-pin` 与完整 `verifyHost`（四模块单测、Lint、本地候选发布、独立 `samples` R8 混淆构建与消费校验、`api/*.txt` 与已发布 `1.1.0`/`1.2.0` 公开 API 超集校验）；
   3. `benchmarks/host-core/*.java` 纯 JDK 编译校验（确认 `android-runtime/.../core/*.java` 无 AndroidX 泄漏）。
-- **当前宿主门禁测试规模**：共 **329 项**（`android-runtime` 122、`android-window` 112、`android-lifecycle` 28、`android-resources-loader` 10、`gate-negatives` 57），四模块 `lintDebug` 0 Error。
+- **宿主门禁测试清单规模**（见 `verification/required-host-tests.json` 与 `scripts/test_verification.py`）：共 **356 项**（`android-runtime` 136、`android-window` 120、`android-lifecycle` 32、`android-resources-loader` 11、`gate-negatives` 57），四模块 `lintDebug` 要求 0 Error。
 - **本地复现命令（要求 `JAVA_HOME` 指向 JDK 25 或 JDK 27）**：
 
 ```bash

@@ -76,4 +76,52 @@ public class ResourceScopePlatformTest {
             }
         }
     }
+
+    @Test public void mainThreadDispatcherDclDispatchAndInstanceRemoveIsolation() throws Exception {
+        // Concurrent shared() calls from multiple threads must converge on the same instance.
+        MainThreadDispatcher expected = MainThreadDispatcher.shared();
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread[] threads = new Thread[6];
+        for (int i = 0; i < threads.length; i++) {
+            threads[i] = new Thread(() -> {
+                try {
+                    start.await();
+                    for (int n = 0; n < 20; n++) {
+                        assertSame(expected, MainThreadDispatcher.shared());
+                    }
+                } catch (Throwable thrown) {
+                    failure.compareAndSet(null, thrown);
+                }
+            }, "mtd-dcl-" + i);
+            threads[i].start();
+        }
+        start.countDown();
+        for (Thread t : threads) t.join(5000);
+        if (failure.get() != null) throw new AssertionError(failure.get());
+
+        // dispatch() runs inline on main thread and posts when called off-main.
+        assertThrows(NullPointerException.class, () -> expected.dispatch(null));
+        boolean[] inlineRan = {false};
+        expected.dispatch(() -> inlineRan[0] = true);
+        assertTrue("dispatch() on main thread must execute synchronously", inlineRan[0]);
+
+        boolean[] postedRan = {false};
+        Thread bg = new Thread(() -> expected.dispatch(() -> postedRan[0] = true), "mtd-bg-dispatch");
+        bg.start();
+        bg.join(5000);
+        assertFalse("off-main dispatch() must not run before main Looper drains", postedRan[0]);
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertTrue("off-main dispatch() must run when main Looper idles", postedRan[0]);
+
+        // Separate instances lazily allocate distinct Handlers so remove() stays instance-isolated.
+        MainThreadDispatcher first = new MainThreadDispatcher();
+        MainThreadDispatcher second = new MainThreadDispatcher();
+        boolean[] firstRan = {false};
+        Runnable sharedTask = () -> firstRan[0] = true;
+        assertTrue(first.post(sharedTask));
+        second.remove(sharedTask);
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertTrue("remove() on another MainThreadDispatcher instance must not cancel first's callback", firstRan[0]);
+    }
 }

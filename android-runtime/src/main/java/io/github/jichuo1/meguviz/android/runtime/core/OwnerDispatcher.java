@@ -15,6 +15,6 @@ public interface OwnerDispatcher {
     void remove(Runnable callback);
 
     default void checkOwner() {
-        if (!isOwnerThread()) throw new IllegalStateException("Operation requires the owner thread");
+        if (!isOwnerThread()) throw new IllegalStateException("Operation requires the owner thread, got: " + Thread.currentThread().getName());
     }
 }

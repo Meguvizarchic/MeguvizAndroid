@@ -6,13 +6,13 @@
 
 | 改动 | 位置 | 说明 |
 | --- | --- | --- |
-| **零迭代 `Observer[]` 写时拷贝快照** | `InsetsSlot.java` | `dispatchSnapshot` 对 `insets == null` 与空快照早退；维护不可变 `volatile Observer[] observerSnapshot = EMPTY_OBSERVERS`（变更时 `observers.toArray(EMPTY_OBSERVERS)`），彻底消除分发期 `ArrayList` 拷贝与 `Iterator` 分配 |
-| **子容器布局重载与 RTL 动态翻转修复** | `InsetsSlot.java` | `[main]` 新增 `applyPaddingToOwnedContainer(View target, int)` / `applyMarginsToOwnedContainer(View target, int)`（按 `(target, property)` 互斥，`LocalLayout.close()` 自动还原基线并清空 `target`）；移除 `!baselineResolved` 过度限制，根治非相对基线在运行期 LTR↔RTL 动态切换时误判外部修改并击杀 `ViewScope`；`animation` 释放先置空 `animation = null` |
-| **扁平化边值打包与 `combined(int)` 零中间分配** | `InsetsSnapshot.java`、`InsetsValue.java` | 9 种类型边值打包存入 `long[]`（每类型 2 个 `long`），可见性存入 `int` 位掩码；`combined(int typeMask)` 直接按位解包求边值极值，**不分配任何中间 `InsetsValue`**，全零直接返回 `InsetsValue.ZERO`；`types()` 仅在首次访问时惰性物化并缓存；`InsetsValue.plus`（`Math.addExact` 溢出检查）与 `max` 对零值/支配值短路复用 |
+| **零迭代 `Observer[]` 写时拷贝快照与末次快照回放** | `InsetsSlot.java` | `dispatchSnapshot` 对 `insets == null` 与空快照早退并缓存 `latestSnapshot`（关闭时清空）；迟到注册的 `observe(callback)` 与 `applyPaddingToOwnedContainer` / `applyMarginsToOwnedContainer` 会立即收到末次快照回放；维护不可变 `volatile Observer[] observerSnapshot = EMPTY_OBSERVERS`（变更时 `observers.toArray(EMPTY_OBSERVERS)`），消除分发期 `ArrayList` 拷贝与 `Iterator` 分配 |
+| **子容器布局重载与 RTL 动态翻转修复** | `InsetsSlot.java` | `[main]` 新增 `applyPaddingToOwnedContainer(View target, int)` / `applyMarginsToOwnedContainer(View target, int)`（按 `(target, property)` 互斥，`LocalLayout.close()` 自动还原基线并清空 `target`）；移除 `!baselineResolved` 过度限制，修正非相对基线在运行期 LTR↔RTL 动态切换时误判外部修改并错误关闭 `ViewScope` 的问题；`animation` 释放先置空 `animation = null` |
+| **扁平化边值打包、`systemOverlays()` 与 `combined(int)` 零中间分配** | `InsetsSnapshot.java`、`InsetsValue.java` | `SUPPORTED_TYPES` 纳入 `WindowInsetsCompat.Type.systemOverlays()`，全部 9 种类型边值打包存入 `long[]`（每类型 2 个 `long`），可见性存入 `int` 位掩码；`combined(int typeMask)` 直接按位解包求边值极值，**不分配任何中间 `InsetsValue`**，全零直接返回 `InsetsValue.ZERO`；`types()` 仅在首次访问时惰性物化并缓存；`InsetsValue.plus`（`Math.addExact` 溢出检查）与 `max` 对零值/支配值短路复用 |
 | **`WeakReference` 回调链防泄漏** | `WindowCallbackLease.java` | 全局 `CHAINS` 链节点以 `WeakReference<Window.Callback>` 持有 `installed`/`previous`，打破 `Window`/`Activity` 强引用泄漏环；仅当 `window.getCallback() == installed` 时还原并自动跳过已关闭中间租约，防止误覆写后继组件 |
-| **懒建 `FrameScheduler` + O(1) 视图表 + 通道关闭通知** | `WindowSession.java` | `WindowSession.open(4参)` 复用 `MainThreadDispatcher.shared()` 并按需懒建 `BudgetFrameDriver` 驱动的 `FrameScheduler`；`views` 采用 `IdentityHashMap<View, ViewScope>` + `singleView` 单视图快路径；`[main]` 新增 `WindowFrameChannel.isClosed()` / `onClose(Runnable)` |
-| **注册回滚统一顺序** | `InsetsSlot` / `ObserverRegistration` / `WindowCallbackLease` | 统一遵循注册失败立即回滚原则，防止并发 `requestClose()` 或异常留下残留 listener、callback 或全局表项 |
-| **Kotlin 扩展快路径与 AOSP RTL 边距修复** | `PlatformExtensions.kt`、`ViewExtensions.kt` | `[main]` 新增零装箱 `Int/Float.toPx` 与安全次版本检测 `AndroidVersion.isAtLeastFull(major, minor)`；`PackageManagerApi33` 隔离 API 33 标志位；`View.updateMargins`/`setMargins` 自动清除 AOSP 相对边距（`marginStart`/`marginEnd = Int.MIN_VALUE`）并在无变化时跳过 `layoutParams` 写入避免多余 `requestLayout()`；`TextView.textColor` 非状态色无变化短路 |
+| **会话/视图作用域补强与公开 `onClose()` 归还** | `WindowSession.java`、`ViewScope.java` | `WindowSession.open(Window, Context, Permission)` `[main]` 默认取 `context.getPackageName()` 命名空间；复用 `MainThreadDispatcher.shared()` 并按需懒建 `BudgetFrameDriver` 驱动的 `FrameScheduler`；`views` 采用 `IdentityHashMap<View, ViewScope>` + `singleView` 单视图快路径；新增 `trySetStarted`/`trySetVisible`/`trySetOwnerStarted`、`ViewScope.binding()` 无参重载与 `WindowFrameChannel.isClosed()` / `onClose(Runnable)`；`ViewScope.openMailbox` 自动传入 `session.lifecycle()` 作为父域门控，并通过 `setOwnerCloseListener` 回收租约/邮箱，将公开的 `BindingLease.onClose(Runnable)` 与 `BoundedMailbox.onClose(Runnable)` 完整归还给外部调用方 |
+| **注册回滚统一顺序与 VTO 合并清理** | `InsetsSlot` / `ObserverRegistration` / `WindowCallbackLease` | 统一遵循注册失败立即回滚原则，防止并发 `requestClose()` 或异常留下残留 listener、callback 或全局表项；`ObserverRegistration.onPreDraw` 关闭时除释放旧 `ObserverLease` 外，还会尝试从当前存活的 `view.getViewTreeObserver()` 移除监听，覆盖浮动 VTO 合并后的卸载路径 |
+| **Kotlin 扩展快路径、API 37 常量与 R8 保护** | `PlatformExtensions.kt`、`ViewExtensions.kt`、`consumer-rules.pro` | `[main]` 新增零装箱 `Int/Float.toPx`（含有限值、正有限 `density`、溢出检查与 `-0.0f` 规范化，`spToPx` 同步校验）、`AndroidVersion.CINNAMON_BUN` / `API_37` / `@JvmStatic isAtLeastApi37()` 与 `@JvmStatic isAtLeastFull(major, minor)`；`PackageManagerApi33` 隔离 API 33 标志位并由 `android-window/consumer-rules.pro` 防止 R8 内联至低版本路径；`View.updateMargins`/`setMargins` 自动清除 AOSP 相对边距（`marginStart`/`marginEnd = Int.MIN_VALUE`）并在无变化时跳过 `layoutParams` 写入避免多余 `requestLayout()`；`TextView.textColor` 非状态色无变化短路 |
 
 ## 二、语义与读写权衡
 
@@ -35,6 +35,6 @@
 pwsh -File scripts/run-gradle.ps1 verifyHost
 ```
 
-- 当前宿主门禁下 `:android-window:testDebugUnitTest`（**112 项**）与 `:android-runtime:testDebugUnitTest`（**122 项**）全部通过，`WindowPlatformTest`、`WindowModelsTest` 与 `ExtensionsGoldenTest` 锁定了 `types()` 顺序、`combined()` 零分配/max 语义、RTL 动态翻转、子视图 `InsetsSlot` 互斥与回收、`WindowCallbackLease` 弱引用与后继保护、`WindowFrameChannel.isClosed/onClose` 及 Kotlin 扩展契约。
-- `api/android-window.txt` 与 `api/android-runtime.txt` 均通过已发布 `1.1.0`/`1.2.0` ABI 超集校验。
+- 宿主门禁清单（`verification/required-host-tests.json`）当前覆盖 `:android-window` **120 项**与 `:android-runtime` **136 项**测试用例，`WindowPlatformTest`、`WindowModelsTest` 与 `ExtensionsGoldenTest` 锁定了 `types()` 9 类顺序（含 `systemOverlays()`）、`combined()` 零分配/max 语义、末次快照回放、RTL 动态翻转、子视图 `InsetsSlot` 互斥与回收、`ViewScope` 父域门控与公开 `onClose()` 归还、VTO 合并清理、`WindowCallbackLease` 弱引用与后继保护、`WindowFrameChannel.isClosed/onClose` 及 Kotlin 扩展（含 API 37 常量与数值校验）契约。
+- `api/android-window.txt` 与 `api/android-runtime.txt` 均纳入已发布 `1.1.0`/`1.2.0` ABI 超集校验。
 - 上述测试运行于宿主 JVM（Robolectric），IME 动画与真机帧分发表现须通过设备矩阵测试确认。

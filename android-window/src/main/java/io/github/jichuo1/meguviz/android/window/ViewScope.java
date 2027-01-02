@@ -9,6 +9,8 @@
 package io.github.jichuo1.meguviz.android.window;
 
 import android.view.View;
+import androidx.annotation.AnyThread;
+import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import io.github.jichuo1.meguviz.android.runtime.core.*;
 import io.github.jichuo1.meguviz.android.runtime.resources.ResourceScope;
@@ -18,6 +20,7 @@ import java.util.Objects;
 
 /** Detach is reversible. Rebind invalidates before disposing the previous binding. */
 public final class ViewScope implements AutoCloseable {
+    private static final BoundedMailbox[] EMPTY_MAILBOXES = new BoundedMailbox[0];
     private WindowSession session;
     private View view;
     private final OwnerDispatcher owner;
@@ -29,15 +32,16 @@ public final class ViewScope implements AutoCloseable {
     private boolean locallyVisible = true;
     private final List<AutoCloseable> bindings = new ArrayList<>();
     private final List<BoundedMailbox> mailboxes = new ArrayList<>();
+    private BoundedMailbox[] mailboxSnapshot = EMPTY_MAILBOXES;
     private final View.OnAttachStateChangeListener attachment = new View.OnAttachStateChangeListener() {
         @Override public void onViewAttachedToWindow(View target) {
             if (!lifecycle.admissionClosed() && parentAdmissionOpen()) {
                 if (ownsResources) resources.refreshConfiguration();
-                lifecycle.setAttached(true); refreshOwner();
+                if (lifecycle.trySetAttached(true)) refreshOwner();
             }
         }
         @Override public void onViewDetachedFromWindow(View target) {
-            if (!lifecycle.admissionClosed()) { lifecycle.setAttached(false); refreshOwner(); }
+            if (lifecycle.trySetAttached(false)) refreshOwner();
         }
     };
     ViewScope(WindowSession session, View view, String namespace) {
@@ -66,84 +70,156 @@ public final class ViewScope implements AutoCloseable {
             throw new IllegalStateException("View scope open failed", failure);
         }
     }
-    @NonNull public WindowSession session() { checkOpen(); return session; }
-    @NonNull public OwnerDispatcher dispatcher() { return owner; }
-    @NonNull public LifecycleScope lifecycle() { return lifecycle; }
-    @NonNull public ResourceScope resources() { checkOpen(); return resources; }
+    @MainThread @NonNull public WindowSession session() { checkOpen(); return session; }
+    @AnyThread @NonNull public OwnerDispatcher dispatcher() { return owner; }
+    @AnyThread @NonNull public LifecycleScope lifecycle() { return lifecycle; }
+    @MainThread @NonNull public ResourceScope resources() { checkOpen(); return resources; }
     ErrorSink errors() { return errors; }
     void refreshResources() { if (ownsResources && !lifecycle.admissionClosed()) resources.refreshConfiguration(); }
-    @NonNull public View view() { checkOpen(); return view; }
-    View viewOrNull() { return view; }
+    @MainThread @NonNull public View view() { checkOpen(); return view; }
     boolean parentAdmissionOpen() { return session != null && !session.lifecycle().admissionClosed(); }
     void checkOpen() {
         owner.checkOwner();
         if (lifecycle.admissionClosed() || session == null || session.lifecycle().admissionClosed())
             throw new IllegalStateException("View scope closed or closing: the view scope, or the window session it belongs to, is closed or closing, so the call is refused. Scope the view again in the live session.");
     }
+    private BoundedMailbox[] snapshotMailboxes() {
+        BoundedMailbox[] current = mailboxSnapshot;
+        if (current == null) {
+            current = mailboxes.isEmpty() ? EMPTY_MAILBOXES : mailboxes.toArray(EMPTY_MAILBOXES);
+            mailboxSnapshot = current;
+        }
+        return current;
+    }
     void refreshOwner() {
         if (lifecycle.admissionClosed()) return;
-        lifecycle.setStarted(parentAdmissionOpen() && session.started() && ownerStarted);
-        lifecycle.setVisible(parentAdmissionOpen() && session.visible() && locallyVisible);
+        boolean parentOpen = parentAdmissionOpen();
+        if (!lifecycle.trySetStarted(parentOpen && session.started() && ownerStarted)) return;
+        if (lifecycle.admissionClosed()) return;
+        parentOpen = parentAdmissionOpen();
+        if (!lifecycle.trySetVisible(parentOpen && session.visible() && locallyVisible)) return;
+        if (lifecycle.admissionClosed()) return;
         int count = mailboxes.size();
+        if (count == 0) return;
         if (count == 1) {
-            mailboxes.get(0).setPaused(!lifecycle.isActive());
-        } else if (count > 1) {
-            for (BoundedMailbox mailbox : new ArrayList<>(mailboxes)) {
-                if (!lifecycle.admissionClosed()) mailbox.setPaused(!lifecycle.isActive());
+            BoundedMailbox only = mailboxes.get(0);
+            if (!lifecycle.admissionClosed()) {
+                only.setPaused(!lifecycle.isActive() || !parentAdmissionOpen());
             }
+            return;
+        }
+        BoundedMailbox[] snapshot = snapshotMailboxes();
+        for (int i = 0, len = snapshot.length; i < len; i++) {
+            if (lifecycle.admissionClosed()) return;
+            snapshot[i].setPaused(!lifecycle.isActive() || !parentAdmissionOpen());
         }
     }
-    public void setOwnerStarted(boolean started) {
+    @MainThread public void setOwnerStarted(boolean started) {
         checkOpen();
         if (ownerStarted == started) return;
         ownerStarted = started; refreshOwner();
     }
-    public void setVisible(boolean visible) {
+    /**
+     * Owner-thread safe state sync: updates owner-started state and returns {@code true} while
+     * both this scope and its parent {@link WindowSession} remain open, or returns {@code false}
+     * without throwing if either has begun closing.
+     */
+    @MainThread public boolean trySetOwnerStarted(boolean started) {
+        owner.checkOwner();
+        if (lifecycle.admissionClosed() || !parentAdmissionOpen()) return false;
+        if (ownerStarted == started) return !lifecycle.admissionClosed() && parentAdmissionOpen();
+        ownerStarted = started;
+        refreshOwner();
+        return !lifecycle.admissionClosed() && parentAdmissionOpen();
+    }
+    @MainThread public void setVisible(boolean visible) {
         checkOpen();
         if (locallyVisible == visible) return;
         locallyVisible = visible; refreshOwner();
     }
+    /**
+     * Issues a {@link BindingLease} tied to this view's attach and binding epochs without resource
+     * dependencies; equivalent to {@link #binding(int) binding(0)}.
+     */
+    @MainThread @NonNull public BindingLease binding() { return binding(0); }
     /**
      * Issues a {@link BindingLease} tied to this view's attach and binding epochs plus optional
      * {@link io.github.jichuo1.meguviz.android.runtime.resources.ResourceState} dependencies
      * ({@code 0}, {@code RESOURCES}, {@code THEME}, or {@code ALL}). Automatically closed on
      * {@link #rebind()} or {@link #close()}.
      */
-    @NonNull public BindingLease binding(int resourceDependencies) {
+    @MainThread @NonNull public BindingLease binding(int resourceDependencies) {
         checkOpen();
         BindingLease lease = resourceDependencies == 0 ? lifecycle.lease(LifecycleScope.ALL)
                 : lifecycle.lease(LifecycleScope.ALL, resources.state().dependencies(resourceDependencies));
-        bindings.add(lease); lease.onClose(() -> bindings.remove(lease)); return lease;
+        bindings.add(lease);
+        lease.setOwnerCloseListener(() -> removeIdentity(bindings, lease));
+        return lease;
     }
     /** Registration and queue cleanup belonging to the current binding must be registered here. */
-    @NonNull public <T extends AutoCloseable> T ownBinding(@NonNull T registration) {
-        checkOpen(); bindings.add(Objects.requireNonNull(registration)); return registration;
+    @MainThread @NonNull public <T extends AutoCloseable> T ownBinding(@NonNull T registration) {
+        checkOpen();
+        Objects.requireNonNull(registration, "registration");
+        if (registration == this || registration == lifecycle || registration == session
+                || (session != null && registration == session.lifecycle())
+                || registration == resources
+                || (session != null && registration == session.resources())) {
+            throw new IllegalArgumentException(
+                    "Cannot own self or parent owner in ViewScope.ownBinding(): "
+                            + registration.getClass().getName()
+                            + ". Register only binding-scoped closeables that belong to the current binding.");
+        }
+        if (containsIdentity(bindings, registration)) return registration;
+        if (registration instanceof BindingLease) {
+            BindingLease lease = (BindingLease) registration;
+            if (lease.isClosed()) return registration;
+            lease.setOwnerCloseListener(() -> removeIdentity(bindings, lease));
+        } else if (registration instanceof BoundedMailbox) {
+            BoundedMailbox mailbox = (BoundedMailbox) registration;
+            if (mailbox.isClosed()) return registration;
+            mailbox.setOwnerCloseListener(() -> removeIdentity(bindings, mailbox));
+        } else if (registration instanceof Registration) {
+            if (((Registration) registration).isClosed()) return registration;
+        }
+        bindings.add(registration);
+        return registration;
     }
     /** Registers a view-lifetime {@link Registration} closed only when this {@link ViewScope} closes (survives {@link #rebind()}). */
-    @NonNull public Registration own(@NonNull Registration registration) { checkOpen(); return lifecycle.own(registration); }
+    @MainThread @NonNull public Registration own(@NonNull Registration registration) {
+        checkOpen();
+        return lifecycle.own(Objects.requireNonNull(registration, "registration"));
+    }
     /**
      * Opens a {@link BoundedMailbox} bound to this view's current binding and parent window
-     * scheduler. Automatically pauses while inactive and closes on {@link #rebind()} or {@link #close()}.
+     * scheduler, gated on both this scope and its parent {@link WindowSession} admission barriers.
+     * Automatically pauses while inactive and closes on {@link #rebind()} or {@link #close()}.
      */
-    @NonNull public BoundedMailbox openMailbox(int stateCapacity, int commandCapacity, int quota) {
+    @MainThread @NonNull public BoundedMailbox openMailbox(int stateCapacity, int commandCapacity, int quota) {
         checkOpen();
-        BoundedMailbox mailbox = new BoundedMailbox(lifecycle, session.scheduler(), errors, stateCapacity, commandCapacity, quota);
-        mailboxes.add(mailbox); bindings.add(mailbox);
-        mailbox.onClose(() -> { mailboxes.remove(mailbox); bindings.remove(mailbox); });
-        mailbox.setPaused(!lifecycle.isActive());
+        BoundedMailbox mailbox = new BoundedMailbox(lifecycle, session.lifecycle(), session.scheduler(), errors,
+                stateCapacity, commandCapacity, quota);
+        mailboxes.add(mailbox);
+        mailboxSnapshot = null;
+        bindings.add(mailbox);
+        mailbox.setOwnerCloseListener(() -> {
+            if (removeIdentity(mailboxes, mailbox)) mailboxSnapshot = null;
+            removeIdentity(bindings, mailbox);
+        });
+        mailbox.setPaused(!lifecycle.isActive() || !parentAdmissionOpen());
         return mailbox;
     }
-    public int ownedBindingCount() { owner.checkOwner(); return bindings.size(); }
+    @MainThread public int ownedBindingCount() { owner.checkOwner(); return bindings.size(); }
     /**
      * Advances the {@code BINDING} epoch before closing every binding-owned lease, mailbox, and
      * resource registered via {@link #ownBinding}. Stale async results from the previous binding
      * are immediately rejected even if callbacks execute during teardown.
      */
-    public void rebind() {
+    @MainThread public void rebind() {
         checkOpen(); lifecycle.rebind();
-        if (bindings.isEmpty()) { mailboxes.clear(); return; }
+        if (bindings.isEmpty()) { mailboxes.clear(); mailboxSnapshot = EMPTY_MAILBOXES; return; }
         ErrorSink sink = errors;
-        List<AutoCloseable> old = new ArrayList<>(bindings); bindings.clear(); mailboxes.clear();
+        List<AutoCloseable> old = new ArrayList<>(bindings);
+        bindings.clear(); mailboxes.clear(); mailboxSnapshot = EMPTY_MAILBOXES;
         try { Cleanup.closeAll(old); } catch (Throwable failure) { fail(failure, sink); }
     }
     /**
@@ -151,7 +227,7 @@ public final class ViewScope implements AutoCloseable {
      * this scope and its parent {@link WindowSession} are active; returns {@code STALE} or
      * {@code INACTIVE} otherwise.
      */
-    @NonNull public LifecycleScope.CommitResult commit(@NonNull BindingLease binding, @NonNull Runnable callback) {
+    @MainThread @NonNull public LifecycleScope.CommitResult commit(@NonNull BindingLease binding, @NonNull Runnable callback) {
         owner.checkOwner();
         Objects.requireNonNull(binding, "binding");
         Objects.requireNonNull(callback, "callback");
@@ -159,12 +235,12 @@ public final class ViewScope implements AutoCloseable {
         return lifecycle.commit(binding.token(), callback);
     }
     /** Thread-safe close request; immediately stops new admission and schedules owner-thread teardown. */
-    @NonNull public LifecycleScope.CloseRequest requestClose() { return lifecycle.requestClose(); }
+    @AnyThread @NonNull public LifecycleScope.CloseRequest requestClose() { return lifecycle.requestClose(); }
     /** Closes this view scope idempotently on the owner thread, detaching listeners and closing owned bindings. */
-    @Override public void close() { lifecycle.close(); }
+    @MainThread @Override public void close() { lifecycle.close(); }
     private void releaseOwned() {
         List<AutoCloseable> old = new ArrayList<>(bindings.size() + 2);
-        old.addAll(bindings); bindings.clear(); mailboxes.clear();
+        old.addAll(bindings); bindings.clear(); mailboxes.clear(); mailboxSnapshot = EMPTY_MAILBOXES;
         View previous = view; WindowSession parent = session; view = null; session = null;
         errors = null;
         if (previous != null) old.add(() -> previous.removeOnAttachStateChangeListener(attachment));
@@ -179,5 +255,22 @@ public final class ViewScope implements AutoCloseable {
         try { if (reporter != null) reporter.onError(failure); }
         catch (Throwable logging) { failure = Cleanup.combine(failure, logging); }
         Cleanup.rethrowFatal(failure);
+    }
+
+    private static boolean containsIdentity(List<?> list, Object target) {
+        for (int i = 0, size = list.size(); i < size; i++) {
+            if (list.get(i) == target) return true;
+        }
+        return false;
+    }
+
+    private static boolean removeIdentity(List<?> list, Object target) {
+        for (int i = 0, size = list.size(); i < size; i++) {
+            if (list.get(i) == target) {
+                list.remove(i);
+                return true;
+            }
+        }
+        return false;
     }
 }

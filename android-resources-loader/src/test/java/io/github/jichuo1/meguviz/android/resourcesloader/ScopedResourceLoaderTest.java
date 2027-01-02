@@ -331,4 +331,70 @@ public class ScopedResourceLoaderTest {
             scope.close();
         }
     }
+
+    @Test public void closeSetProvidersFailureStillReleasesAllProvidersAndPrepareApkFailsFastWhenClosedOrFaulted() throws Exception {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup(); var descriptor = descriptor(activity.get())) {
+            ResourceScope scope = scope(activity.get());
+            FakeBackend fake = new FakeBackend();
+            ScopedResourceLoader loader = ScopedResourceLoader.openWithBackend(scope, fake);
+            loader.putApk("first", descriptor);
+            loader.putApk("second", descriptor);
+            int seqBeforeClose = fake.sequence;
+
+            // Even if backend.setProviders(emptyList) fails during close(), every owned provider must still be closed.
+            fake.failSet = true;
+            IllegalStateException closeErr = assertThrows(IllegalStateException.class, loader::close);
+            assertEquals("set failed", closeErr.getMessage());
+            assertTrue("p1 must be closed despite setProviders failure", fake.events.contains("close:p1"));
+            assertTrue("p2 must be closed despite setProviders failure", fake.events.contains("close:p2"));
+
+            // Faulted loader rejects off-main prepareApk() immediately before any backend I/O.
+            AtomicReference<Throwable> faultedPrepare = new AtomicReference<>();
+            Thread t1 = new Thread(() -> {
+                try { loader.prepareApk(descriptor); } catch (Throwable err) { faultedPrepare.set(err); }
+            });
+            t1.start(); t1.join(5000);
+            assertTrue(faultedPrepare.get() instanceof IllegalStateException);
+            assertEquals("faulted prepareApk must not load APK", seqBeforeClose, fake.sequence);
+
+            // Retry close() succeeds and marks loader closed; off-main prepareApk() fails fast without I/O.
+            loader.close();
+            AtomicReference<Throwable> closedPrepare = new AtomicReference<>();
+            Thread t2 = new Thread(() -> {
+                try { loader.prepareApk(descriptor); } catch (Throwable err) { closedPrepare.set(err); }
+            });
+            t2.start(); t2.join(5000);
+            assertTrue(closedPrepare.get() instanceof IllegalStateException);
+            assertEquals("closed prepareApk must not load APK", seqBeforeClose, fake.sequence);
+            scope.close();
+        }
+
+        // Fatal Error during provider close overrides non-fatal setProviders failure while closing remaining providers.
+        try (var activity = Robolectric.buildActivity(Activity.class).setup(); var descriptor = descriptor(activity.get())) {
+            ResourceScope scope = scope(activity.get());
+            List<String> closedProviders = new ArrayList<>();
+            ScopedResourceLoader.Backend fatalCloseBackend = new ScopedResourceLoader.Backend() {
+                int seq;
+                @Override public void attach() { }
+                @Override public Object fromApk(ParcelFileDescriptor d) { return "f" + ++seq; }
+                @Override public void setProviders(List<Object> ordered) {
+                    if (ordered.isEmpty()) throw new IllegalStateException("empty set failed");
+                }
+                @Override public void detach() { }
+                @Override public void closeProvider(Object provider) {
+                    closedProviders.add(String.valueOf(provider));
+                    if ("f1".equals(provider)) throw new OutOfMemoryError("fatal close f1");
+                }
+            };
+            ScopedResourceLoader loader = ScopedResourceLoader.openWithBackend(scope, fatalCloseBackend);
+            loader.putApk("a", descriptor);
+            loader.putApk("b", descriptor);
+            OutOfMemoryError fatal = assertThrows(OutOfMemoryError.class, loader::close);
+            assertEquals("fatal close f1", fatal.getMessage());
+            assertEquals(1, fatal.getSuppressed().length);
+            assertEquals("empty set failed", fatal.getSuppressed()[0].getMessage());
+            assertEquals(List.of("f1", "f2"), closedProviders);
+            scope.close();
+        }
+    }
 }

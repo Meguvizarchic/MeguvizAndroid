@@ -17,6 +17,7 @@ public final class BindingLease implements AutoCloseable {
     private final WorkToken token;
     private boolean closed;
     private Runnable closeListener;
+    private Runnable ownerCloseListener;
 
     BindingLease(LifecycleScope scope, int dependencies, EpochDomain... extra) {
         this.scope = scope;
@@ -29,8 +30,14 @@ public final class BindingLease implements AutoCloseable {
         } else {
             domains = extra.clone();
             stamps = new EpochDomain.Stamp[domains.length];
+            OwnerDispatcher owner = scope.dispatcher();
             for (int i = 0; i < domains.length; i++) {
-                stamps[i] = java.util.Objects.requireNonNull(domains[i], "extraDomain").stamp();
+                EpochDomain domain = domains[i];
+                if (domain == null) throw new NullPointerException("extraDomain[" + i + "]");
+                if (domain.owner() != owner) {
+                    throw new IllegalArgumentException("extraDomain[" + i + "] must use the same OwnerDispatcher as this LifecycleScope");
+                }
+                stamps[i] = domain.stamp();
             }
         }
         EpochDomain.Stamp attach = (dependencies & LifecycleScope.ATTACH) != 0 ? scope.attachStamp() : null;
@@ -45,13 +52,33 @@ public final class BindingLease implements AutoCloseable {
         scope.dispatcher().checkOwner();
         if (closed) throw new IllegalStateException("Binding lease closed: onClose() was refused because the lease is already closed. Check isClosed() first, or register the listener before the lease can close.");
         if (closeListener != null) throw new IllegalStateException("Binding lease already has a close owner");
-        closeListener = java.util.Objects.requireNonNull(listener);
+        closeListener = java.util.Objects.requireNonNull(listener, "listener");
+    }
+    /** Registers a single owner-level teardown listener independent of the public {@link #onClose(Runnable)} slot. */
+    public void setOwnerCloseListener(Runnable listener) {
+        scope.dispatcher().checkOwner();
+        if (closed) throw new IllegalStateException("Binding lease closed: setOwnerCloseListener() was refused because the lease is already closed.");
+        if (ownerCloseListener != null) throw new IllegalStateException("Binding lease already has an owner close listener");
+        ownerCloseListener = java.util.Objects.requireNonNull(listener, "listener");
     }
     @Override public void close() {
         scope.dispatcher().checkOwner();
         if (closed) return;
         closed = true;
+        Runnable ownerListener = ownerCloseListener; ownerCloseListener = null;
         Runnable listener = closeListener; closeListener = null;
-        if (listener != null) listener.run();
+        Throwable first = null;
+        if (ownerListener != null) {
+            try { ownerListener.run(); } catch (Throwable failure) { first = failure; }
+        }
+        if (listener != null) {
+            try { listener.run(); } catch (Throwable failure) { first = Failures.combine(first, failure); }
+        }
+        if (first != null) {
+            Failures.rethrowFatal(first);
+            if (first instanceof Error) throw (Error) first;
+            if (first instanceof RuntimeException) throw (RuntimeException) first;
+            throw new IllegalStateException("Binding lease cleanup failed", first);
+        }
     }
 }

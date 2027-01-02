@@ -27,8 +27,8 @@ public final class ResourceScope implements AutoCloseable {
     private Resources.Theme observedTheme;
 
     public ResourceScope(OwnerDispatcher owner, Context context, String namespace, int capacity) {
-        this.owner = Objects.requireNonNull(owner); owner.checkOwner();
-        this.context = Objects.requireNonNull(context);
+        this.owner = Objects.requireNonNull(owner, "owner"); owner.checkOwner();
+        this.context = Objects.requireNonNull(context, "context");
         observedTheme = context.getTheme();
         Configuration currentConfig = context.getResources().getConfiguration();
         observedConfig = new Configuration(currentConfig);
@@ -92,7 +92,7 @@ public final class ResourceScope implements AutoCloseable {
         owner.checkOwner(); state.close(); observedConfig.setToDefaults(); context = null; observedTheme = null;
     }
     public static ResourceSnapshot capture(Context context) {
-        Objects.requireNonNull(context);
+        Objects.requireNonNull(context, "context");
         return captureSnapshot(context.getResources().getConfiguration(), captureDisplayId(context));
     }
     private static int captureDisplayId(Context context) {

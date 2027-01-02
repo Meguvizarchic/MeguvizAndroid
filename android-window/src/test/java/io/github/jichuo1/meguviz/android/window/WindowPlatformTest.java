@@ -491,6 +491,162 @@ public class WindowPlatformTest {
         }
     }
 
+    @Test public void viewScopeRefreshReentryParentGateOwnerHooksVtoCleanupAndInsetsReplayHold() {
+        // 1. 3-arg WindowSession.open + 0-arg ViewScope.binding() + public onClose() returned to caller.
+        WindowSession convenience = WindowSession.open(activity.getWindow(), activity, WindowSession.Permission.OBSERVE);
+        try {
+            assertEquals(activity.getPackageName(), convenience.resources().state().namespace());
+            convenience.setStarted(true);
+            View v = new View(activity);
+            root.addView(v);
+            try {
+                ViewScope scope = convenience.scope(v);
+                BindingLease lease = scope.binding();
+                assertEquals(1, scope.ownedBindingCount());
+                AtomicInteger callerLeaseClosed = new AtomicInteger();
+                lease.onClose(callerLeaseClosed::incrementAndGet);
+                lease.close();
+                assertEquals(1, callerLeaseClosed.get());
+                assertEquals("early lease close must unlink from ViewScope", 0, scope.ownedBindingCount());
+
+                BoundedMailbox box = scope.openMailbox(2, 2, 4);
+                assertEquals(1, scope.ownedBindingCount());
+                AtomicInteger callerBoxClosed = new AtomicInteger();
+                box.onClose(callerBoxClosed::incrementAndGet);
+                box.close();
+                assertEquals(1, callerBoxClosed.get());
+                assertEquals("early mailbox close must unlink from ViewScope", 0, scope.ownedBindingCount());
+
+                // ownBinding rejects self/parent cycles and deduplicates repeated registration.
+                assertThrows(IllegalArgumentException.class, () -> scope.ownBinding(scope));
+                assertThrows(IllegalArgumentException.class, () -> scope.ownBinding(scope.lifecycle()));
+                assertThrows(IllegalArgumentException.class, () -> scope.ownBinding(convenience));
+                assertThrows(IllegalArgumentException.class, () -> scope.ownBinding(convenience.lifecycle()));
+                assertThrows(IllegalArgumentException.class, () -> scope.ownBinding(scope.resources()));
+                assertThrows(IllegalArgumentException.class, () -> scope.ownBinding(convenience.resources()));
+                AutoCloseable custom = () -> { };
+                scope.ownBinding(custom);
+                scope.ownBinding(custom);
+                assertEquals(1, scope.ownedBindingCount());
+                scope.close();
+            } finally {
+                root.removeView(v);
+            }
+        } finally {
+            convenience.close();
+        }
+
+        // 2. ViewScope.openMailbox() parent session requestClose() gating stops admission and marks queued work STALE.
+        View gatedView = new View(activity);
+        root.addView(gatedView);
+        WindowSession gatedSession = WindowSession.open(owner, scheduler, activity.getWindow(), activity,
+                "parent-gate", WindowSession.Permission.OBSERVE, errors::add);
+        try {
+            gatedSession.setStarted(true);
+            ViewScope gatedScope = gatedSession.scope(gatedView);
+            BindingLease gatedLease = gatedScope.binding();
+            BoundedMailbox gatedBox = gatedScope.openMailbox(2, 2, 4);
+            BoundedMailbox.Slot slot = gatedBox.newSlot();
+            AtomicInteger releases = new AtomicInteger();
+            BoundedMailbox.WorkHandle queued = gatedBox.offerCommand(gatedLease.token(),
+                    () -> fail("parent session requestClose must block mailbox execution"),
+                    releases::incrementAndGet).handle();
+            Thread closer = new Thread(gatedSession::requestClose);
+            closer.start();
+            try { closer.join(5000); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            assertTrue(gatedSession.lifecycle().admissionClosed());
+            assertEquals(BoundedMailbox.Admission.REJECTED_CLOSED,
+                    gatedBox.offerCommand(gatedLease.token(), () -> fail("closed")).admission());
+            assertEquals(BoundedMailbox.Admission.REJECTED_CLOSED,
+                    gatedBox.tryOfferState(slot, gatedLease.token(), () -> fail("closed")));
+            if (driver.pending != null) driver.fire();
+            assertNotEquals(BoundedMailbox.Outcome.COMPLETED, queued.outcome());
+            gatedSession.close();
+            assertEquals(1, releases.get());
+        } finally {
+            gatedSession.close();
+            root.removeView(gatedView);
+        }
+
+        // 3. ViewScope.refreshOwner() reentrancy and multi-view COW snapshot safety.
+        View v1 = new View(activity);
+        View v2 = new View(activity);
+        View v3 = new View(activity);
+        root.addView(v1); root.addView(v2); root.addView(v3);
+        try {
+            ViewScope s1 = session.scope(v1);
+            ViewScope s2 = session.scope(v2);
+            ViewScope s3 = session.scope(v3);
+            s1.openMailbox(2, 2, 2);
+            s1.openMailbox(2, 2, 2);
+            s1.lifecycle().observeActive(active -> {
+                if (!active) {
+                    s2.close();
+                    s1.close();
+                }
+            });
+            session.setStarted(false);
+            assertTrue(s1.lifecycle().isClosed());
+            assertTrue(s2.lifecycle().isClosed());
+            assertFalse(s3.lifecycle().isClosed());
+            session.setStarted(true);
+            session.refreshConfiguration();
+            s3.close();
+        } finally {
+            root.removeView(v1); root.removeView(v2); root.removeView(v3);
+        }
+
+        // 4. ObserverRegistration merged VTO cleanup removes listener from live VTO and clears callback reference.
+        View vtoView = new View(activity);
+        root.addView(vtoView);
+        try {
+            ViewScope vtoScope = session.scope(vtoView);
+            AtomicInteger preDraws = new AtomicInteger();
+            Registration reg = ObserverRegistration.onPreDraw(vtoScope, preDraws::incrementAndGet);
+            vtoView.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals(1, preDraws.get());
+            reg.close();
+            vtoView.getViewTreeObserver().dispatchOnPreDraw();
+            assertEquals("closed preDraw observer must not run again", 1, preDraws.get());
+            vtoScope.close();
+        } finally {
+            root.removeView(vtoView);
+        }
+
+        // 5. InsetsSnapshot supports systemOverlays() (9 types) and InsetsSlot replays latest snapshot to late subscribers.
+        assertTrue((InsetsSnapshot.SUPPORTED_TYPES & WindowInsetsCompat.Type.systemOverlays()) != 0);
+        View insetsView = new View(activity);
+        root.addView(insetsView);
+        try {
+            ViewScope insetsScope = session.scope(insetsView);
+            InsetsSlot slot = InsetsSlot.claimExclusive(insetsScope);
+            WindowInsetsCompat dispatched = new WindowInsetsCompat.Builder(attachedRootInsets())
+                    .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(2, 14, 4, 18))
+                    .setInsets(WindowInsetsCompat.Type.systemOverlays(), Insets.of(1, 3, 5, 7))
+                    .build();
+            ViewCompat.dispatchApplyWindowInsets(insetsView, dispatched);
+
+            java.util.concurrent.atomic.AtomicReference<InsetsSnapshot> replayed = new java.util.concurrent.atomic.AtomicReference<>();
+            Registration lateObs = slot.observe(replayed::set);
+            assertNotNull("late InsetsSlot.observe() must immediately replay cached snapshot", replayed.get());
+            assertEquals(9, replayed.get().types().size());
+            assertNotNull(replayed.get().combined(WindowInsetsCompat.Type.systemOverlays()));
+            InsetsValue expectedBars = replayed.get().combined(WindowInsetsCompat.Type.systemBars());
+            assertEquals(14, expectedBars.top);
+            if (android.os.Build.VERSION.SDK_INT >= 30) assertEquals(18, expectedBars.bottom);
+
+            InsetsSlot.LocalLayout latePadding = slot.applyPaddingToOwnedContainer(WindowInsetsCompat.Type.systemBars());
+            assertEquals("late applyPadding must immediately apply cached snapshot", expectedBars.top, insetsView.getPaddingTop());
+            assertEquals(expectedBars.bottom, insetsView.getPaddingBottom());
+            latePadding.close();
+            lateObs.close();
+            slot.close();
+            insetsScope.close();
+        } finally {
+            root.removeView(insetsView);
+        }
+    }
+
     private static Window.Callback wrapper(Window.Callback delegate) {
         return (Window.Callback) Proxy.newProxyInstance(Window.Callback.class.getClassLoader(), new Class<?>[]{Window.Callback.class},
                 (proxy, method, args) -> method.invoke(delegate, args));

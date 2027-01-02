@@ -43,8 +43,8 @@ public final class AdapterRegistry<T> {
      */
     public AdapterRegistry(Collection<Provider<T>> providers, Set<String> grantedPermissions,
                            Set<String> environmentCapabilities, Map<String, String> overrides) {
-        Objects.requireNonNull(providers); Objects.requireNonNull(grantedPermissions);
-        Objects.requireNonNull(environmentCapabilities); Objects.requireNonNull(overrides);
+        Objects.requireNonNull(providers, "providers"); Objects.requireNonNull(grantedPermissions, "grantedPermissions");
+        Objects.requireNonNull(environmentCapabilities, "environmentCapabilities"); Objects.requireNonNull(overrides, "overrides");
         for (Map.Entry<String, String> entry : overrides.entrySet()) {
             if (entry.getKey() == null || entry.getValue() == null)
                 throw new IllegalArgumentException("Invalid override: " + entry.getKey());
@@ -52,7 +52,7 @@ public final class AdapterRegistry<T> {
         Map<String, Provider<T>> byId = new LinkedHashMap<>();
         Set<String> available = new HashSet<>(environmentCapabilities);
         for (Provider<T> provider : providers) {
-            Objects.requireNonNull(provider);
+            Objects.requireNonNull(provider, "provider");
             Descriptor descriptor = provider.descriptor;
             if (byId.put(descriptor.id, provider) != null) throw new IllegalArgumentException("Duplicate provider: " + descriptor.id);
             if (descriptor.spiMajor != SPI_MAJOR || descriptor.minimumSpiMinor > SPI_MINOR)
@@ -161,7 +161,7 @@ public final class AdapterRegistry<T> {
         public final Descriptor descriptor;
         public final T implementation;
         public Provider(Descriptor descriptor, T implementation) {
-            this.descriptor = Objects.requireNonNull(descriptor); this.implementation = Objects.requireNonNull(implementation);
+            this.descriptor = Objects.requireNonNull(descriptor, "descriptor"); this.implementation = Objects.requireNonNull(implementation, "implementation");
         }
     }
     public static final class Descriptor {
@@ -195,7 +195,7 @@ public final class AdapterRegistry<T> {
             return value;
         }
         private static Set<String> copy(Set<String> values) {
-            Objects.requireNonNull(values);
+            Objects.requireNonNull(values, "values");
             if (values.isEmpty()) return Collections.emptySet();
             Set<String> copy = new HashSet<>();
             for (String value : values) copy.add(text(value));

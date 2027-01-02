@@ -58,23 +58,26 @@ int accepted = offers.submitWithoutHandles(); // [main]（Central 1.2.0 调用 o
 | --- | --- |
 | **每 key latest** | 同一 `Slot` 多次 `offerState`/`tryOfferState`：旧项转为 `SUPERSEDED` 并立即释放，仅最后接收的值被执行一次；已排队槽位原位替换不改变 drain 顺序 |
 | **command FIFO** | `offerCommand` / `tryOfferCommand` / `offerBatch` 按入队顺序执行；单生产者相对顺序严格保持，批内按序 |
-| **背压控制** | 新槽位或命令超过 `stateCapacity` / `commandCapacity` 返回 `REJECTED_CAPACITY`（零分配静态单例）；已存在 `Slot` 替换始终允许（`REPLACED`） |
+| **背压与无锁快拒** | 新槽位或命令超过 `stateCapacity` / `commandCapacity` 返回 `REJECTED_CAPACITY`（零分配静态单例）；已存在 `Slot` 替换始终允许（`REPLACED`）；邮箱关闭或所属/父级作用域关闭受理后，`offerInternal`/`tryOfferInternal` 在锁前通过 `volatile` 快速拒收并返回 `REJECTED_CLOSED` |
+| **父域门控（`[main]`）** | 新增 7 参构造器 `BoundedMailbox(scope, parentScope, scheduler, sink, stateCapacity, commandCapacity, perFrameQuota)`（同 `OwnerDispatcher`）；`ViewScope.openMailbox` 自动传入 `session.lifecycle()` 作为 `parentScope`。一旦 `parentScope.admissionClosed()` 为真，新提交立即拒收、唤醒停止、已提取项终止为 `STALE` |
+| **API 33+ 帧预算切片与防饿死（`[main]`）** | `drain()` 在 `tick.hasDeadline()` 生效且 `i > 0` 时按 `1 ms` 尾留余量检查剩余预算，超时时将未执行项逆序放回各自队列头部留待下一帧；同时保证每帧至少有机会推进一条待决命令，避免高频状态更新饿死命令 |
+| **峰值高水位缩容（`[main]`）** | `Offers.reset()` 在底层暂存数组长度超过 `256` 时缩容回 `64`；`drainBatch` 在历史容量超过 `256` 且队列排空后回缩至 `64`，避免偶发突发流长期占用内存 |
 | **唤醒合并** | 任意数量并发跨线程提交仅维持一个未决唤醒（`signalPending`；10,000 次并发提交测试中 `posts == 1`）；极端抢占下的多余唤醒会早退，不会漏唤醒也不重复请求平台帧 |
 | **资源释放与清理线程** | 每个已入队终止项的 `release` 恰好执行一次；**被替换项的 `release` 可能在生产者线程执行**，回调必须线程安全、非阻塞且不抛业务异常；被拒收项**不执行** `release` |
 | **暂停与恢复** | `setPaused(true)` 保留已入队最新状态待恢复后派发，同时将待决与在途命令终止为 `INACTIVE` 并取消待决帧 |
-| **异常与关闭** | `action` 或 `release` 抛错关闭当前邮箱、释放全部待决项并经 `ErrorSink` 上报；`close()` 释放全部待决项且不再执行 `action` |
+| **异常、关闭与公开 `onClose()`** | `action` 或 `release` 抛错关闭当前邮箱、释放全部待决项并经 `ErrorSink` 上报；`close()` 释放全部待决项且不再执行 `action`。`[main]` 新增独立的 `setOwnerCloseListener(Runnable)` 供 `ViewScope` 内部挂接回收，公开的 `onClose(Runnable)` 完整归还给调用方 |
 | **令牌失效与归属** | `WorkToken` 过期（`rebind` / `detach` / 资源失效）后项转为 `STALE`；非法 `Slot` / 跨作用域 `WorkToken` 返回 `UNSUPPORTED` |
 
-**线程调用约束（严格对照源码）**：
+**线程调用约束（对照源码）**：
 - **任意线程安全**：`offerState`、`offerCommand`、`offerBatch`、`tryOfferState`、`tryOfferCommand`、`pendingStateCount()`、`pendingCommandCount()`、`isClosed()`、`lastFailure()`、`WorkHandle.outcome()`/`failure()`/`cancel()`。
-- **单生产者线程独占**：`Offers` 实例可在任意线程创建并长期复用，但禁止跨线程共享同一个 `Offers` 实例。
-- **仅 owner 线程（`checkOwner()` 强制校验）**：构造器、`newSlot()`、`setPaused(boolean)`、`onClose(Runnable)`、`close()`。
+- **单生产者线程独占**：`Offers` 实例可在任意线程创建并长期复用，不可跨线程共享同一个 `Offers` 实例。
+- **仅 owner 线程（`checkOwner()` 校验）**：构造器（6 参 / 7 参）、`newSlot()`、`setPaused(boolean)`、`onClose(Runnable)`、`setOwnerCloseListener(Runnable)`、`close()`。
 
 ## 四、反模式提醒
 
 - **不要**在邮箱外层再套无界 `Executor` 或 `LinkedBlockingQueue`（会破坏有界背压与单唤醒合并）。
 - **不要**把必须回收的外部资源释放逻辑塞进 `action` 内部（`STALE`/`SUPERSEDED`/`INACTIVE`/`CLOSED` 终态下 `action` 不会执行，导致泄漏）；必须使用带 `release` 的完整重载。
-- **不要**在循环内无脑调用返回 `Submission` 的 `offer*` 却丢弃返回的 `WorkHandle`；改用 `tryOffer*` `[main]` 或复用 `Offers`。
+- **不要**在循环内调用返回 `Submission` 的 `offer*` 却丢弃返回的 `WorkHandle`；改用 `tryOffer*` `[main]` 或复用 `Offers`。
 
 ## 五、验证命令与适用范围
 

@@ -84,4 +84,50 @@ public class ResourceStateTest {
         assertEquals(2, reentrant.cachedCount());
         assertEquals(1, resolve(reentrant, "a", ResourceState.ALL, 99).value);
     }
+    @Test public void trimCacheAndClearCacheEvictWithoutInvalidatingTokens() {
+        ResourceState state = new ResourceState(owner, "host", snapshot(0), 4);
+        ResourceState.Token resToken = state.token(ResourceState.RESOURCES);
+        ResourceState.Token themeToken = state.token(ResourceState.THEME);
+        ResourceState.Token allToken = state.token(ResourceState.ALL);
+
+        Value a = resolve(state, "a", ResourceState.ALL, 1);
+        resolve(state, "b", ResourceState.RESOURCES, 2);
+        resolve(state, "c", ResourceState.THEME, 3);
+        Value d = resolve(state, "d", ResourceState.ALL, 4);
+        // Touch "a" so LRU order is b, c, d, a.
+        assertSame(a, resolve(state, "a", ResourceState.ALL, 99));
+        assertEquals(4, state.cachedCount());
+
+        assertThrows(IllegalArgumentException.class, () -> state.trimCache(-1));
+        state.trimCache(10);
+        assertEquals(4, state.cachedCount());
+
+        // Trim to 2: evicts oldest (b, c), keeps (d, a) and keeps every epoch token current.
+        state.trimCache(2);
+        assertEquals(2, state.cachedCount());
+        assertTrue(state.isCurrent(resToken));
+        assertTrue(state.isCurrent(themeToken));
+        assertTrue(state.isCurrent(allToken));
+        assertSame("MRU entry a must survive trimCache(2)", a, resolve(state, "a", ResourceState.ALL, 100));
+        assertSame("MRU entry d must survive trimCache(2)", d, resolve(state, "d", ResourceState.ALL, 101));
+        assertEquals("evicted entry b must recompute", 20, resolve(state, "b", ResourceState.RESOURCES, 20).value);
+
+        // clearCache() empties cache without invalidating tokens.
+        state.clearCache();
+        assertEquals(0, state.cachedCount());
+        assertTrue(state.isCurrent(resToken));
+        assertTrue(state.isCurrent(themeToken));
+        assertTrue(state.isCurrent(allToken));
+
+        // trimCache(0) also clears without invalidating tokens.
+        resolve(state, "x", ResourceState.ALL, 7);
+        assertEquals(1, state.cachedCount());
+        state.trimCache(0);
+        assertEquals(0, state.cachedCount());
+        assertTrue(state.isCurrent(allToken));
+
+        state.close();
+        assertThrows(IllegalStateException.class, () -> state.trimCache(0));
+        assertThrows(IllegalStateException.class, state::clearCache);
+    }
 }
