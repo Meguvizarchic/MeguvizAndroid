@@ -45,9 +45,9 @@ dependencies {
 }
 ```
 
-**边界与协作原则**：MeguvizAndroid 可独立运行，不接入未使用的桥接库。同页并用多库时，由 MeguvizAndroid 托管窗口会话、生命周期、Insets 与 API 37.2 内存预算观察；需要声明式原生 View 树与属性调度时转交 `$meguviz-ui`（桥接 `meguviz-ui-android-bridge:1.2.0`）；需要可复用绘制配方与 `FlightCache`（含 `DrawableMemoryPolicies` 内存裁剪）时转交 `$meguviz-drawable`（`meguviz-drawable-meguviz-android:1.2.0`）；需要玻璃 blur/折射材质与手势动效时转交 `$lumen-coacervation-engine`（核心 `io.github.jichuo1:lumen-engine:1.6.6`，`lumen-bridge-meguviz-android` 在 Central 最新已发布 `1.6.2`、源码 `main` 随 `1.6.7` 对齐，独立发布版本，不在 `1.2.0` BOM 内）。各库只清理自己持有的槽位与注册项，关闭顺序互不依赖。
+**边界与协作原则**：MeguvizAndroid 可独立运行，不接入未使用的桥接库。同页并用多库时，由 MeguvizAndroid 托管窗口会话、生命周期、Insets 与 API 37.2 内存预算观察；需要声明式原生 View 树与属性调度时转交 `$meguviz-ui`（桥接 `meguviz-ui-android-bridge:1.2.0`）；需要可复用绘制配方与 `FlightCache`（含 `DrawableMemoryPolicies` 内存裁剪）时转交 `$meguviz-drawable`（`meguviz-drawable-meguviz-android:1.2.0`）；需要玻璃 blur/折射材质与手势动效时转交 `$lumen-coacervation-engine`（核心 `io.github.jichuo1:lumen-engine:1.6.6`，`lumen-bridge-meguviz-android` 在 Central 最新已发布 `1.6.2`、源码 `main` 为 `1.6.7`，独立发布版本，不在 `1.2.0` BOM 内）。各库只清理自己持有的槽位与注册项，关闭顺序互不依赖。
 
-## 第 3 阶段：执行最小迁移与快路径对齐
+## 第 3 阶段：最小迁移与快路径写法
 
 ### 1. 核心骨架（Central `1.2.0` 与 `1.2.3` 通用）
 
@@ -73,7 +73,7 @@ if (!sub.accepted()) {
 }
 ```
 
-### 2. Fragment View、原生 `Activity` 与非 AndroidX Dialog 对齐
+### 2. Fragment View、原生 `Activity` 与 Dialog 接入
 
 ```java
 // Fragment：必须绑定到 viewLifecycleOwner，并于 onDestroyView 置空引用
@@ -102,7 +102,7 @@ dialog.setOnDismissListener(d -> manualOwner.onDismiss());
 | 同步子组件激活/关闭 | 自行串联 `onStart`/`onStop`/`onAttach` 标志位 | `lifecycle.observeActive(active -> ...)` + `lifecycle.onClose(...)` + `channel.isClosed()` / `onClose(...)`（`WindowSession`/`ViewScope` 先同步全部子状态与邮箱再派发外部 `observeActive`） | `1.2.3` |
 | Kotlin dp 与版本判断 | `(16 as Number).toPx(ctx)`；直接读 `SDK_INT_FULL` | `16.toPx(ctx)` / `16f.toPx(res)`（含有限值与溢出校验）；`AndroidVersion.CINNAMON_BUN` / `API_37` / `isAtLeastApi37()` / `isAtLeastFull(37, 2)` | `1.2.3` |
 | 主题变更与低内存缓存释放 | 直接 `context.getTheme().applyStyle(...)`；低内存时 `invalidateResources()` 导致既有令牌全部作废 | `resourceScope.applyStyle(styleId, force)`（自动失效主题）；低内存缩容用 `resourceState.trimCache(maxEntries)` / `clearCache()`（不推进代次、不作废令牌） | `applyStyle`: `1.2.0`+；`trimCache`/`clearCache`: `1.2.3` |
-| API 37.2 内存预算 | 绑主线程 Looper 且把回调 `long` 当当前用量 | 优先用 2 参默认重载 `observeAuto` / `observeProcess` / `observePackage(context, cb)`（同域单点监听扇出，共享后台线程在最后一位订阅者关闭时安全退出，`close()` 任意线程与退出/死线程安全）；回调内读 `observer.snapshot()` | `observeProcess(3参)`: `1.2.0`+；`observePackage` 与 2 参默认重载: `1.2.3` |
+| API 37.2 内存预算 | 绑主线程 Looper 且把回调 `long` 当当前用量 | 优先用 2 参默认重载 `observeAuto` / `observeProcess` / `observePackage(context, cb)`（同域同 Looper 单点监听扇出，共享后台线程在最后一位订阅者关闭时安全退出，`close()` 任意线程与退出/死线程安全）；回调内读 `observer.snapshot()` | `observeProcess(3参)`: `1.2.0`+；`observePackage` 与 2 参默认重载: `1.2.3` |
 
 ### 4. 线程、权限与回退约束
 
@@ -116,11 +116,11 @@ dialog.setOnDismissListener(d -> manualOwner.onDismiss());
 ## 第 4 阶段：验证与交付清单
 
 1. **消费方工程验证**
-   - 依赖对齐校验：`./gradlew :app:dependencies --configuration debugRuntimeClasspath`，确认全部 `meguviz-android-*` 制品版本一致且无 `kotlin-stdlib` 冲突（仅引 `runtime` / `resources-loader` 时 `1.2.3` 保持零 `kotlin-stdlib`）。
+   - 依赖版本一致性校验：`./gradlew :app:dependencies --configuration debugRuntimeClasspath`，确认全部 `meguviz-android-*` 制品版本一致且无 `kotlin-stdlib` 冲突（仅引 `runtime` / `resources-loader` 时 `1.2.3` 保持零 `kotlin-stdlib`）。
    - 编译、Lint 与混淆构建：`./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease`（四模块 AAR 均内置 `consumer-rules.pro` 保护 R8 混淆）。
    - 生命周期与并发行为核对：覆盖屏幕旋转重建、列表项 `rebind()` 后迟到结果丢弃、Fragment `onDestroyView` 释放、Dialog 关闭、窗口销毁后后台线程 `offer*`/`tryOffer*` 返回 `REJECTED_CLOSED`。
 2. **MeguvizAndroid 仓库源码自检（维护本库时执行）**
-   - 完整宿主门禁（要求 `JAVA_HOME` 指向 JDK 25 或 JDK 27；与 GitHub Actions `.github/workflows/verify.yml` 的 `host-linux` + `host-windows` 自动 CI 对齐）：
+   - 完整宿主门禁（要求 `JAVA_HOME` 指向 JDK 25 或 JDK 27；与 GitHub Actions `.github/workflows/verify.yml` 的 `host-linux` + `host-windows` CI 一致）：
      - Linux / macOS：`./gradlew dumpApi --console=plain --no-daemon && python3 scripts/verification.py consumer-pin && ./gradlew verifyHost --console=plain --no-daemon`
      - Windows PowerShell：`pwsh -File scripts/run-gradle.ps1 dumpApi; python scripts/verification.py consumer-pin; pwsh -File scripts/run-gradle.ps1 verifyHost`
    - 仅源码未动本地候选校验值时，直接运行 `./gradlew verifyHost --console=plain --no-daemon`（覆盖 `verification/required-host-tests.json` 与 `scripts/test_verification.py` 全部 404 项门禁测试、Lint、`dumpApi`、独立 `samples` R8 构建）。

@@ -18,7 +18,7 @@
 > **工具链、依赖与 R8 提示**：
 > - **`1.2.3` 工具链**：Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0`、`androidx.fragment:1.9.1`（`libs.versions.toml` 与 `samples`）、Java 字节码目标维持 `17`（CI 运行于 Temurin JDK 25）。
 > - **零 `kotlin-stdlib` 策略与元数据差异**：根 `gradle.properties` 设置 `kotlin.stdlib.default.dependency=false`，三个纯 Java 模块（`android-runtime`、`android-resources-loader`、`android-lifecycle`）自身 POM 不再注入 `kotlin-stdlib`（`runtime` 与 `resources-loader` 传递闭包亦零 `kotlin-stdlib`）；仅含 Kotlin 扩展的 `android-window` 显式声明 `kotlin-stdlib:2.5.0` 并携带 Kotlin `2.5.0` 元数据（消费方需 Kotlin `2.4+`，推荐 `2.5.0`；已发布 Central `1.2.0` 为 `2.4.0` 元数据，消费方需 `2.3+`）。纯 Java 消费方不受 Kotlin 编译器版本限制。
-> - **R8 开箱保护**：四模块均在 AAR 内置 `consumer-rules.pro`：`android-runtime` 保护 `RetiringRegistry` 的 `Atomic*FieldUpdater` 字段名、API 33 `BudgetFrameDriver`/`ChoreographerDriver` 隔离类，以及 API 37.2 `MemoryBudgetObserver`/`MemoryBudgetApi37` 防垂直合并（含 `-dontwarn android.app.MemoryBudgetManager*`）；`android-window` 保护 `PackageManagerApi33`；`android-lifecycle` 保护 `ActivityCallbacksApi29`；`android-resources-loader` 保护 `Backend`/`ProviderFactory`/`Api30`/`Api30Providers`。
+> - **内置 R8 规则**：四模块均在 AAR 内置 `consumer-rules.pro`：`android-runtime` 保护 `RetiringRegistry` 的 `Atomic*FieldUpdater` 字段名、API 33 `BudgetFrameDriver`/`ChoreographerDriver` 隔离类，以及 API 37.2 `MemoryBudgetObserver`/`MemoryBudgetApi37` 防垂直合并（含 `-dontwarn android.app.MemoryBudgetManager*`）；`android-window` 保护 `PackageManagerApi33`；`android-lifecycle` 保护 `ActivityCallbacksApi29`；`android-resources-loader` 保护 `Backend`/`ProviderFactory`/`Api30`/`Api30Providers`。
 > - **API 37.2 隔离**：`android-runtime` 内部以 `compileSdkMinor = 2` 编译 `MemoryBudgetApi37` 并以运行时完整版本检查保护，其 AAR `minCompileSdk` 仍声明为 `37`，消费方无需升级到 `37.2`。
 > - 仓库内部 `testkit`（`ControlledExecutor`、`TestClock`）为测试专用模块，不随 Maven 制品发布。
 
@@ -104,7 +104,7 @@
   - `FrameScheduler`: `openChannel(Object identity, FrameWork callback, int quota)`（`<= 64` 通道走单字 `long pendingBits` O(pending) 轮转，`> 64` 扩展至多字 `long[] extraPendingBits`；API 33+ 按 `1 ms` 尾留切片且每帧至少推进 1 个通道，配额或截止时间截断后锁存耗尽态并在下一帧从首个延后通道优先续跑；`batchEntries` 连续 8 帧低水位迟滞缩容）、`channelCount()`、`hasScheduledFrame()`、`close()`
   - `FrameTick`:
     - `long sequence()`、`long frameTimeNanos()`、`String budgetSource()`
-    - 零装箱原语快路径（`1.2.3`）：`boolean hasDeadline()`、`boolean hasPresentation()`（要求 `expectedPresentationNanos > 0`）、`long deadlineNanosOr(long fallback)`、`long expectedPresentationNanosOr(long fallback)`、`long workBudgetNanosOr(long nowNanos, long reserveNanos, long fallback)`
+    - 零装箱原语快路径（`1.2.3`）：`boolean hasDeadline()`、`long deadlineNanosOr(long fallback)`、`long expectedPresentationNanosOr(long fallback)`（无可用 deadline 或 `expectedPresentationNanos <= 0` 时返回 `fallback`）、`long workBudgetNanosOr(long nowNanos, long reserveNanos, long fallback)`
     - 装箱兼容接口：`Long deadlineNanos()`、`Long expectedPresentationNanos()`、`Long workBudgetNanos(long nowNanos, long reserveNanos)`
   - `BudgetFrameDriver` & `ChoreographerDriver`：`WindowSession.open` 默认接入 `BudgetFrameDriver(owner, true)`（API 33+ 读 `FrameTimeline.deadlineNanos`，低版本内部回退）；两驱动均按 `Looper` 共享引用计数扇出 Hub（`VsyncHub` / `FrameHub`），对主 `Looper` 保留可复用的单一专用槽（空闲清空全部客户端引用），非主 `Looper` 空闲后立即从静态表移除回收，并在多客户端间按轮转顺序派发
   - `AdapterRegistry<T>` 与 `RetiringRegistry<T>`（`maxLeases <= 16` 走缓存行填充单许可无锁 CAS + Dekker + `lazySet`，`>16` 走 16 分条无锁计数，采用黄金比例 `threadHash()` + 互质 `probeStep()`；`tryAcquire()` 返回 `Lease<T>`，`replace(...)`/`close()` 返回 `Retirement<T>`）
@@ -112,13 +112,13 @@
   - `ResourceScope`: `state()`、`owns(Resources)`、`refreshConfiguration()`、`invalidateTheme()`、`invalidateResources()`、`applyStyle(int, boolean)`（自动调用 `invalidateTheme()`）、`spToPixels(float)`（拒收 `NaN`/`±Infinity`）、`static ResourceSnapshot capture(Context)`
   - `ResourceState`: `RESOURCES`、`THEME`、`ALL`、`dependencies(int)`、`token(int)`、`isCurrent(Token)`、`trimCache(int maxEntries)`（`1.2.3`）、`clearCache()`（`1.2.3`，裁剪或清空派生值缓存，不推进代次、不作废既有令牌）、`resolve(...)`
   - `MemoryBudgetObserver`:
-    - 共享后台守护 `HandlerThread` 默认重载（`1.2.3`；低于 API 37.2 或服务不可用返回 `null`；同域按进程/包单点注册平台监听并向同域订阅者扇出，最后一位订阅者关闭时安全退出共享后台线程）：
+    - 共享后台守护 `HandlerThread` 默认重载（`1.2.3`；低于 API 37.2 或服务不可用返回 `null`；按进程/包域与 `Looper` 单点注册平台监听并向同域同 Looper 订阅者扇出，最后一位订阅者关闭时安全退出共享后台线程）：
       - `static MemoryBudgetObserver observeProcess(Context, LongConsumer)`
       - `static MemoryBudgetObserver observePackage(Context, LongConsumer)`
       - `static MemoryBudgetObserver observeAuto(Context, LongConsumer)`（自动探测可用进程/包级预算 `!= -1L`，全无则返回 `null`）
     - 显式 `Looper` 重载：`static MemoryBudgetObserver observeProcess(Context, Looper, LongConsumer)`、`static MemoryBudgetObserver observePackage(Context, Looper, LongConsumer)`（`1.2.3`）
     - `Snapshot snapshot()`（含 `processBudgetBytes` / `processUsageBytes` / `packageBudgetBytes` / `packageUsageBytes`，须在归属 `Looper` 线程调用）、`close()`（`1.2.3` 支持任意线程幂等安全关闭，立即断开 `Relay` 并在目标线程退出中或已死时安全注销）
-    - **重要契约**：回调 `LongConsumer` 收到的是触发阈值 **`budgetBytes`**（非当前用量），须在注册的同一 `Looper` 线程调用 `snapshot()` 获取当前用量。
+    - **回调说明**：回调 `LongConsumer` 收到的是触发阈值 **`budgetBytes`**（非当前用量），须在注册的同一 `Looper` 线程调用 `snapshot()` 获取当前用量。
 
 ### 2.4 `android-resources-loader`（`io.github.jichuo1.meguviz.android.resourcesloader`）
 
@@ -129,11 +129,11 @@
   - `void putPrepared(String slot, PreparedApk prepared)`（主线程安装）
   - `boolean remove(String slot)` / `void invalidateExternalChange()` / `int ownedProviderCount()` / `void close()`
 
-## 3. 与家族兄弟库的配合与桥接边界
+## 3. 与同家族其他库的配合与桥接边界
 
 | 需求方向 | 负责项目 | 桥接坐标与接入边界（全系列 Maven Central，零 JitPack） |
 | --- | --- | --- |
 | 统一管理家族 `1.2.0` 制品版本号 | `MeguvizBom` | `io.github.jichuo1.meguviz:meguviz-bom:1.2.0` |
 | 强类型 Kotlin View 树、布局参数与属性绑定 | `MeguvizUI` | 若需将 `UiSession` 接到已有 `WindowSession` / `ViewScope`，接入 `io.github.jichuo1.meguviz:meguviz-ui-android-bridge:1.2.0` |
 | 不可变绘制配方、圆角/渐变/状态色、`FlightCache` | `MeguvizDrawable` | 若需用 `LifecycleScope`/`ResourceState`/`BoundedMailbox` 驱动绘制槽位，接入 `io.github.jichuo1.meguviz:meguviz-drawable-meguviz-android:1.2.0` |
-| 玻璃 blur/折射材质、弹性手势与页面过渡 | `LumenCoacervationEngine` | 核心模块已发布 `io.github.jichuo1:lumen-engine:1.6.6`（源码 `1.6.7`）；桥接模块 `io.github.jichuo1:lumen-bridge-meguviz-android` 在 Central 最新已发布 `1.6.2`（源码 `main` 随 `1.6.7` 对齐），需显式声明版本，不在 `1.2.0` BOM 内 |
+| 玻璃 blur/折射材质、弹性手势与页面过渡 | `LumenCoacervationEngine` | 核心模块已发布 `io.github.jichuo1:lumen-engine:1.6.6`（源码 `1.6.7`）；桥接模块 `io.github.jichuo1:lumen-bridge-meguviz-android` 在 Central 最新已发布 `1.6.2`（源码 `main` 为 `1.6.7`），需显式声明版本，不在 `1.2.0` BOM 内 |

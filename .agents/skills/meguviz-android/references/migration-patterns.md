@@ -1,8 +1,8 @@
 # MeguvizAndroid 迁移对照与排障
 
-本文档提供存量 Android 代码迁移到 `MeguvizAndroid`（`1.2.3` 与历史 Central `1.2.0`）的前后写法对照、常见误区与推荐写法、生命周期与所有权规则、常见错误排查及可逆回退方案。文中注明 `1.2.3` 的新增入口尚未包含在已发布的 Central `1.2.0` 中，锁定 `1.2.0` 的工程请使用对应 `1.2.0` 写法。
+本文档提供存量 Android 代码迁移到 `MeguvizAndroid`（`1.2.3` 与历史 Central `1.2.0`）的前后写法对照、常见误区与推荐写法、生命周期与所有权规则、常见错误排查及可逆回退方案。文中注明 `1.2.3` 的新增入口尚未包含在已发布的 Central `1.2.0` 中，使用 `1.2.0` 的工程请采用对应的 `1.2.0` 写法。
 
-## 1. 存量代码迁移范式
+## 1. 常见存量代码迁移对照
 
 ### 1.1 Activity 手工生命周期管理 -> `LifecycleAdapters.openWindow`
 
@@ -73,7 +73,7 @@ dialog.setOnDismissListener(d -> owner.onDismiss());
 
 **迁移前**：后台线程每次收到数据就 `mainHandler.post(() -> textView.setText(...))`，列表滚动复用或快速切换后旧结果覆盖新内容，且高频投递堆积消息队列。
 
-**迁移后**：用 `ViewScope.rebind()` 使旧 `BindingLease` 失效，跨线程通过 `BoundedMailbox` 合并同一 `Slot` 的状态。注意后台 lambda **必须捕获局部 `final BindingLease`**，切勿捕获可变的成员字段：
+**迁移后**：用 `ViewScope.rebind()` 使旧 `BindingLease` 失效，跨线程通过 `BoundedMailbox` 合并同一 `Slot` 的状态。注意后台 lambda 必须捕获局部 `final BindingLease`，不要捕获可变的成员字段：
 
 ```java
 // 主线程初始化（如 ViewHolder 构造或首次绑定）
@@ -163,7 +163,7 @@ if (openResult.status == ScopedResourceLoader.Status.OPENED) {
 ### 1.7 API 37.2 内存预算观察 -> 共享后台 `HandlerThread` + `snapshot()`
 
 ```java
-// 1.2.3 推荐使用 2 参默认重载：同域单点监听扇出，按需复用共享后台守护 HandlerThread，最后一位订阅者关闭时安全退出线程
+// 1.2.3 推荐使用 2 参默认重载：同域同 Looper 单点监听扇出，按需复用共享后台守护 HandlerThread，最后一位订阅者关闭时安全退出线程
 final AtomicReference<MemoryBudgetObserver> observerRef = new AtomicReference<>();
 MemoryBudgetObserver observer = MemoryBudgetObserver.observeAuto(
         context, budgetBytes -> {
@@ -203,11 +203,11 @@ observerRef.set(observer);
 | --- | --- | --- |
 | `WindowSession` / `ViewScope` | 仅 owner（主）线程（`requestClose()` 线程安全） | 一个 `Window` 至多一个 `OWN_WINDOW`；宿主与子模块优先用 `OBSERVE` 或 `APPLY_LOCAL`；激活态变化时先同步所有子 `ViewScope`、`WindowFrameChannel` 与邮箱状态再派发外部 `observeActive`；window attach 时同步刷新子 `ViewScope` 配置 |
 | `LifecycleScope` / `BindingLease` | 仅 owner 线程（`requestClose()` / `admissionClosed()` 线程安全） | `rebind()` 使 `BINDING` 代次递增；View detach 使 `ATTACH` 代次递增；两者均导致旧 `WorkToken` 变为 `STALE`；`1.2.3` 支持 `observeActive`、`onClose`、`setOwnerCloseListener` 与 `trySet*` |
-| `BoundedMailbox.offer*` / `tryOffer*` / `Offers` | 任意线程（单个 `Offers` 限创建它的生产者线程） | 多生产者安全；关闭/父域关闭时锁前无锁快拒；被替换、取消、邮箱关闭时 `release` 必执行恰好一次（可能在生产者线程执行，须线程安全且轻量）；被拒绝时**不执行** `release` |
+| `BoundedMailbox.offer*` / `tryOffer*` / `Offers` | 任意线程（单个 `Offers` 限创建它的生产者线程） | 多生产者安全；关闭/父域关闭时锁前无锁快拒；被替换、取消、邮箱关闭时 `release` 会执行恰好一次（可能在生产者线程执行，须线程安全且轻量）；被拒绝时**不执行** `release` |
 | `BoundedMailbox.pending*Count` / `isClosed` | **任意线程（线程安全）** | 内部持锁读取当前待决数量与关闭状态，不调用 `checkOwner()` |
 | `BoundedMailbox.newSlot` / `setPaused` / `onClose` / `close` | 仅 owner 线程 | `setPaused(true)` 保留已入队最新状态，丢弃新增与在途命令为 `INACTIVE`；`1.2.3` 支持 7 参 `parentScope` 门控与公开 `onClose` 归还 |
 | `ResourceScope` / `ResourceState` | 仅 owner 线程 | `ResourceScope.applyStyle` 自动调用 `invalidateTheme()`；`1.2.3` 新增 `ResourceState.trimCache`/`clearCache` 仅裁剪缓存而不推进代次；不同命名空间互不混用 |
-| `MemoryBudgetObserver` | `observe*` 与 `1.2.3` `close()` 任意线程；`snapshot()` 限注册 `Looper` 线程 | 低于 API 37.2 返回 `null`；按进程/包域单点监听并扇出，最后一位共享订阅者关闭时安全退出后台线程；回调入参为 `budgetBytes` 阈值，真实用量从 `snapshot()` 读取；`close()` 兼容退出中与已死线程 |
+| `MemoryBudgetObserver` | `observe*` 与 `1.2.3` `close()` 任意线程；`snapshot()` 限注册 `Looper` 线程 | 低于 API 37.2 返回 `null`；按进程/包域与 `Looper` 单点监听并扇出，最后一位共享订阅者关闭时安全退出后台线程；回调入参为 `budgetBytes` 阈值，真实用量从 `snapshot()` 读取；`close()` 兼容退出中与已死线程 |
 | `ScopedResourceLoader` | `prepareApk` 与 `PreparedApk.close` 任意线程，其余仅主线程 | `putPrepared` 前发生异常或关闭，由调用方负责 `PreparedApk.close()` |
 
 ## 4. 高频错误与排障对照表
