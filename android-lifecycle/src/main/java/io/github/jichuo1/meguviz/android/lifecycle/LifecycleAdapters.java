@@ -10,6 +10,7 @@ package io.github.jichuo1.meguviz.android.lifecycle;
 
 import android.app.Activity;
 import android.app.Application;
+import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
@@ -19,6 +20,8 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.core.content.OnConfigurationChangedProvider;
+import androidx.core.util.Consumer;
 import androidx.fragment.app.Fragment;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleEventObserver;
@@ -28,12 +31,13 @@ import io.github.jichuo1.meguviz.android.runtime.core.OwnerDispatcher;
 import io.github.jichuo1.meguviz.android.runtime.core.Registration;
 import io.github.jichuo1.meguviz.android.window.ViewScope;
 import io.github.jichuo1.meguviz.android.window.WindowSession;
+import java.lang.ref.WeakReference;
 import java.util.Objects;
 import java.util.WeakHashMap;
 
 /** Explicit owner adapters; no application/provider initialization or Context type guessing. */
 public final class LifecycleAdapters {
-    private static final WeakHashMap<LifecycleScope, Registration> BOUND_SCOPES = new WeakHashMap<>();
+    private static final WeakHashMap<LifecycleScope, WeakReference<Registration>> BOUND_SCOPES = new WeakHashMap<>();
 
     private LifecycleAdapters() { }
 
@@ -140,12 +144,32 @@ public final class LifecycleAdapters {
         session.dispatcher().checkOwner();
         Objects.requireNonNull(owner, "owner");
         LifecycleScope targetLifecycle = session.lifecycle();
+        OnConfigurationChangedProvider configProvider =
+                owner instanceof OnConfigurationChangedProvider ? (OnConfigurationChangedProvider) owner : null;
+        Consumer<Configuration> configListener = configProvider != null ? config -> {
+            if (!targetLifecycle.admissionClosed()) {
+                session.refreshConfiguration();
+            }
+        } : null;
         return bind(owner, targetLifecycle, "WindowSession", new BindingTarget() {
+            private boolean configAttached;
             @Override public OwnerDispatcher dispatcher() { return session.dispatcher(); }
             @Override public boolean admissionOpen() { return !targetLifecycle.admissionClosed(); }
             @Override public boolean trySetStarted(boolean started) { return session.trySetStarted(started); }
             @Override public void own(Registration registration) { session.own(registration); }
             @Override public void close() { session.close(); }
+            @Override public void attachExtras() {
+                if (configProvider != null) {
+                    configProvider.addOnConfigurationChangedListener(configListener);
+                    configAttached = true;
+                }
+            }
+            @Override public void detachExtras() {
+                if (configAttached) {
+                    configAttached = false;
+                    configProvider.removeOnConfigurationChangedListener(configListener);
+                }
+            }
         });
     }
 
@@ -207,9 +231,22 @@ public final class LifecycleAdapters {
             releaseBinding(targetLifecycle, registration);
             throw rethrow(failure);
         }
-        Window window = activity.getWindow();
-        View decor = window != null ? window.peekDecorView() : null;
-        if (decor != null && decor.isAttachedToWindow() && decor.getVisibility() == View.VISIBLE) {
+        boolean initialStarted;
+        if (activity instanceof LifecycleOwner) {
+            initialStarted = ((LifecycleOwner) activity).getLifecycle().getCurrentState()
+                    .isAtLeast(Lifecycle.State.STARTED);
+        } else {
+            Window window = activity.getWindow();
+            View decor = window != null ? window.peekDecorView() : null;
+            // Plain Activity exposes no public isStarted(); skip windowVisibility because View.AttachInfo
+            // initializes it to GONE until the first traversal completes.
+            initialStarted = decor != null
+                    && decor.isAttachedToWindow()
+                    && decor.getVisibility() == View.VISIBLE
+                    && !activity.isFinishing()
+                    && !activity.isChangingConfigurations();
+        }
+        if (initialStarted) {
             session.trySetStarted(true);
         }
         return registration;
@@ -286,6 +323,8 @@ public final class LifecycleAdapters {
         Registration registration = new Registration(target.dispatcher(), () -> {
             releaseBinding(targetLifecycle, holder[0]);
             Throwable cleanupFailure = null;
+            try { target.detachExtras(); }
+            catch (Throwable error) { cleanupFailure = combine(cleanupFailure, error); }
             try { lifecycle.removeObserver(observer); }
             catch (Throwable error) { cleanupFailure = combine(cleanupFailure, error); }
             try { if (target.admissionOpen()) target.trySetStarted(false); }
@@ -297,6 +336,7 @@ public final class LifecycleAdapters {
         try {
             target.own(registration);
             lifecycle.addObserver(observer);
+            target.attachExtras();
         } catch (Throwable failure) {
             try { registration.close(); }
             catch (Throwable cleanup) { failure = combine(failure, cleanup); }
@@ -317,27 +357,39 @@ public final class LifecycleAdapters {
 
     private static void checkNotBound(LifecycleScope targetLifecycle, String targetKind) {
         synchronized (BOUND_SCOPES) {
-            if (BOUND_SCOPES.containsKey(targetLifecycle)) {
-                throw new IllegalStateException("Lifecycle already bound: this " + targetKind
-                        + " already has an active lifecycle binding. Close the existing Registration before binding again.");
+            WeakReference<Registration> existing = BOUND_SCOPES.get(targetLifecycle);
+            if (existing != null) {
+                if (existing.get() != null) {
+                    throw new IllegalStateException("Lifecycle already bound: this " + targetKind
+                            + " already has an active lifecycle binding. Close the existing Registration before binding again.");
+                }
+                BOUND_SCOPES.remove(targetLifecycle);
             }
         }
     }
 
     private static void claimBinding(LifecycleScope targetLifecycle, Registration registration, String targetKind) {
         synchronized (BOUND_SCOPES) {
-            if (BOUND_SCOPES.containsKey(targetLifecycle)) {
-                throw new IllegalStateException("Lifecycle already bound: this " + targetKind
-                        + " already has an active lifecycle binding. Close the existing Registration before binding again.");
+            WeakReference<Registration> existing = BOUND_SCOPES.get(targetLifecycle);
+            if (existing != null) {
+                if (existing.get() != null) {
+                    throw new IllegalStateException("Lifecycle already bound: this " + targetKind
+                            + " already has an active lifecycle binding. Close the existing Registration before binding again.");
+                }
+                BOUND_SCOPES.remove(targetLifecycle);
             }
-            BOUND_SCOPES.put(targetLifecycle, registration);
+            BOUND_SCOPES.put(targetLifecycle, new WeakReference<>(registration));
         }
     }
 
     private static void releaseBinding(LifecycleScope targetLifecycle, Registration registration) {
         synchronized (BOUND_SCOPES) {
-            if (BOUND_SCOPES.get(targetLifecycle) == registration) {
-                BOUND_SCOPES.remove(targetLifecycle);
+            WeakReference<Registration> existing = BOUND_SCOPES.get(targetLifecycle);
+            if (existing != null) {
+                Registration live = existing.get();
+                if (live == null || live == registration) {
+                    BOUND_SCOPES.remove(targetLifecycle);
+                }
             }
         }
     }
@@ -385,7 +437,10 @@ public final class LifecycleAdapters {
         @Override public void onActivityStarted(@NonNull Activity activity) {
             if (activity == watched) session.trySetStarted(true);
         }
-        @Override public void onActivityResumed(@NonNull Activity activity) { }
+        @Override public void onActivityResumed(@NonNull Activity activity) {
+            // Covers bindings created during onStart()/onResume() before the decor view attached.
+            if (activity == watched) session.trySetStarted(true);
+        }
         @Override public void onActivityPaused(@NonNull Activity activity) { }
         @Override public void onActivityStopped(@NonNull Activity activity) {
             if (activity == watched) session.trySetStarted(false);
@@ -413,5 +468,7 @@ public final class LifecycleAdapters {
         boolean trySetStarted(boolean started);
         void own(Registration registration);
         void close();
+        default void attachExtras() { }
+        default void detachExtras() { }
     }
 }

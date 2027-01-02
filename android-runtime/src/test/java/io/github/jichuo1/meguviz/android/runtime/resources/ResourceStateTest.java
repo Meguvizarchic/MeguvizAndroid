@@ -130,4 +130,18 @@ public class ResourceStateTest {
         assertThrows(IllegalStateException.class, () -> state.trimCache(0));
         assertThrows(IllegalStateException.class, state::clearCache);
     }
+
+    @Test public void mismatchErrorIncludesNamespacesAndDeadCapacityFieldIsAbsent() {
+        for (java.lang.reflect.Field field : ResourceState.class.getDeclaredFields()) {
+            assertNotEquals("unused capacity field must stay removed", "capacity", field.getName());
+        }
+        ResourceState host = scope("host");
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> host.resolve("module", "colors", 1, "accent", ResourceState.ALL, Value.class, () -> new Value(1)));
+        assertTrue("mismatch message must include expected namespace: " + error.getMessage(),
+                error.getMessage().contains("host"));
+        assertTrue("mismatch message must include requested namespace: " + error.getMessage(),
+                error.getMessage().contains("module"));
+        host.close();
+    }
 }

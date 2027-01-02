@@ -86,7 +86,11 @@ public final class ResourceScope implements AutoCloseable {
         if (!Float.isFinite(sp)) throw new IllegalArgumentException("Finite sp required: " + sp);
         return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, context.getResources().getDisplayMetrics());
     }
-    private void requireContext() { if (context == null) throw new IllegalStateException("Closed resources: this ResourceScope is closed, so unit conversions are refused. Obtain the scope again from the live window or session."); }
+    private void requireContext() {
+        if (context == null) {
+            throw new IllegalStateException("Closed resources: this ResourceScope is closed, so resource operations are refused. Obtain a ResourceScope from a live window or session.");
+        }
+    }
     /** Closes this scope and its {@link ResourceState} idempotently on the owner thread, releasing the {@link Context}. */
     @Override public void close() {
         owner.checkOwner(); state.close(); observedConfig.setToDefaults(); context = null; observedTheme = null;

@@ -228,4 +228,127 @@ public class LifecycleAdaptersTest {
             dupController.pause().stop().destroy();
         }
     }
+
+    @Test public void boundScopesUsesWeakReferenceAndReleasesUnclosedScope() throws Exception {
+        java.lang.reflect.Field mapField = LifecycleAdapters.class.getDeclaredField("BOUND_SCOPES");
+        mapField.setAccessible(true);
+        java.util.Map<?, ?> boundScopes = (java.util.Map<?, ?>) mapField.get(null);
+
+        // 1. Verify bindWindow stores a WeakReference<Registration> value.
+        ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup().visible();
+        Activity activity = controller.get();
+        WindowSession session = WindowSession.open(activity.getWindow(), activity, "weak-scope", WindowSession.Permission.OBSERVE);
+        try {
+            Owner owner = new Owner();
+            owner.lifecycle.setCurrentState(Lifecycle.State.STARTED);
+            io.github.jichuo1.meguviz.android.runtime.core.Registration reg = LifecycleAdapters.bindWindow(owner, session);
+            Object value;
+            synchronized (boundScopes) {
+                value = boundScopes.get(session.lifecycle());
+            }
+            assertTrue("BOUND_SCOPES must store WeakReference<Registration>, got: " + value,
+                    value instanceof java.lang.ref.WeakReference);
+            assertSame(reg, ((java.lang.ref.WeakReference<?>) value).get());
+        } finally {
+            session.close();
+            controller.pause().stop().destroy();
+        }
+
+        // 2. Verify a dropped LifecycleScope + self-capturing Registration cycle (no Activity/WindowManagerGlobal root)
+        //    is fully reclaimable by GC instead of being pinned by BOUND_SCOPES.
+        java.lang.ref.WeakReference<?>[] refs = claimIsolatedCycle();
+        for (int i = 0; i < 15 && (refs[0].get() != null || refs[1].get() != null); i++) {
+            System.gc();
+            Thread.sleep(20);
+        }
+        assertNull("BOUND_SCOPES must not strongly retain dropped Registration", refs[1].get());
+        assertNull("BOUND_SCOPES must not strongly retain dropped LifecycleScope", refs[0].get());
+    }
+
+    private static java.lang.ref.WeakReference<?>[] claimIsolatedCycle() throws Exception {
+        io.github.jichuo1.meguviz.android.runtime.core.OwnerDispatcher owner =
+                io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher.shared();
+        LifecycleScope scope = new LifecycleScope(owner, error -> { });
+        io.github.jichuo1.meguviz.android.runtime.core.Registration reg =
+                new io.github.jichuo1.meguviz.android.runtime.core.Registration(owner, scope::admissionClosed);
+        scope.own(reg);
+        java.lang.reflect.Method claim = LifecycleAdapters.class.getDeclaredMethod(
+                "claimBinding", LifecycleScope.class,
+                io.github.jichuo1.meguviz.android.runtime.core.Registration.class, String.class);
+        claim.setAccessible(true);
+        claim.invoke(null, scope, reg, "WindowSession");
+        return new java.lang.ref.WeakReference<?>[] {
+                new java.lang.ref.WeakReference<>(scope),
+                new java.lang.ref.WeakReference<>(reg)
+        };
+    }
+
+    static final class OnStartOpenActivity extends Activity {
+        WindowSession session;
+        @Override protected void onStart() {
+            super.onStart();
+            session = LifecycleAdapters.openActivityWindow(this, WindowSession.Permission.OBSERVE);
+        }
+    }
+
+    @Test public void bindActivityWindowHandlesOnStartBeforeAttachAndStoppedDecorTransition() {
+        // 1. Plain Activity opening its session during onStart() before decor attachment becomes active once resumed/visible.
+        ActivityController<OnStartOpenActivity> startController =
+                Robolectric.buildActivity(OnStartOpenActivity.class).create().start();
+        OnStartOpenActivity startActivity = startController.get();
+        assertNotNull(startActivity.session);
+        try {
+            startController.resume().visible();
+            assertTrue("session opened in onStart() must be active after resume/visible",
+                    startActivity.session.lifecycle().isActive());
+        } finally {
+            startActivity.session.close();
+            startController.pause().stop().destroy();
+        }
+
+        // 2. Plain Activity bound after start() returned (onActivityStarted missed, decor unattached) recovers on resume().
+        ActivityController<Activity> betweenController = Robolectric.buildActivity(Activity.class).create().start();
+        Activity betweenActivity = betweenController.get();
+        WindowSession betweenSession = LifecycleAdapters.openActivityWindow(betweenActivity, WindowSession.Permission.OBSERVE);
+        try {
+            betweenController.resume().visible();
+            assertTrue("onActivityResumed must recover started=true when decor was unattached during start()",
+                    betweenSession.lifecycle().isActive());
+        } finally {
+            betweenSession.close();
+            betweenController.pause().stop().destroy();
+        }
+
+        // 3. Finishing plain Activity with attached VISIBLE decor must not start active.
+        ActivityController<Activity> finishingController = Robolectric.buildActivity(Activity.class).setup().visible();
+        Activity finishingActivity = finishingController.get();
+        finishingActivity.finish();
+        WindowSession finishingSession = LifecycleAdapters.openActivityWindow(finishingActivity, WindowSession.Permission.OBSERVE);
+        try {
+            assertFalse("finishing Activity must not start active", finishingSession.lifecycle().isActive());
+        } finally {
+            finishingSession.close();
+            finishingController.pause().stop().destroy();
+        }
+
+        // 4. ComponentActivity (LifecycleOwner) passed to bindActivityWindow uses exact Lifecycle.State even when stopped.
+        ActivityController<androidx.activity.ComponentActivity> compatController =
+                Robolectric.buildActivity(androidx.activity.ComponentActivity.class).setup().visible();
+        androidx.activity.ComponentActivity compat = compatController.get();
+        compatController.pause().stop();
+        View compatDecor = compat.getWindow().peekDecorView();
+        assertNotNull(compatDecor);
+        compatDecor.setVisibility(View.VISIBLE);
+        WindowSession compatSession = WindowSession.open(compat.getWindow(), compat, "compat-stop", WindowSession.Permission.OBSERVE);
+        try {
+            LifecycleAdapters.bindActivityWindow(compat, compatSession);
+            assertFalse("stopped LifecycleOwner passed to bindActivityWindow must stay inactive",
+                    compatSession.lifecycle().isActive());
+            compatController.restart().start().resume();
+            assertTrue(compatSession.lifecycle().isActive());
+        } finally {
+            compatSession.close();
+            compatController.pause().stop().destroy();
+        }
+    }
 }

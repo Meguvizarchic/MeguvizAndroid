@@ -324,4 +324,68 @@ public class FrameSchedulerContractTest {
         assertEquals(16, ((Object[]) batchField.get(shrinkScheduler)).length);
         shrinkScheduler.close();
     }
+
+    @Test public void sparseChannelDeferredCursorEliminatesStarvationAndBudgetLatchHolds() {
+        // 1. 10 channels with globalQuota=1 where only indices 0 and 9 stay active must alternate
+        //    strictly 1:1 rather than starving channel 0 for N-1 frames.
+        ControlledRuntime quotaRuntime = new ControlledRuntime();
+        FrameScheduler quotaScheduler = quotaRuntime.scheduler(1);
+        List<Integer> order = new ArrayList<>();
+        int[] counts = new int[10];
+        FrameScheduler.FrameChannel[] channels = new FrameScheduler.FrameChannel[10];
+        for (int i = 0; i < channels.length; i++) {
+            final int id = i;
+            channels[i] = quotaScheduler.openChannel(new Object(), (tick, quota) -> {
+                order.add(id);
+                counts[id]++;
+                if (id == 0 || id == 9) channels[id].requestFrame();
+                return 1;
+            }, 1);
+        }
+        channels[0].requestFrame();
+        channels[9].requestFrame();
+        for (int frame = 0; frame < 10; frame++) quotaRuntime.frame();
+        assertEquals(Arrays.asList(0, 9, 0, 9, 0, 9, 0, 9, 0, 9), order);
+        assertEquals(5, counts[0]);
+        assertEquals(5, counts[9]);
+        quotaScheduler.close();
+
+        // 2. 10 channels under expired deadline with sparse active set {0, 4, 9} rotates cleanly
+        //    without N-1 starvation while latching budgetExhausted for remaining entries.
+        ControlledRuntime deadlineRuntime = new ControlledRuntime();
+        FrameDriver.Callback[] pending = new FrameDriver.Callback[1];
+        FrameDriver deadlineDriver = new FrameDriver() {
+            @Override public boolean request(FrameDriver.Callback callback) {
+                assertNull(pending[0]);
+                pending[0] = callback;
+                return true;
+            }
+            @Override public void remove(FrameDriver.Callback callback) {
+                if (pending[0] == callback) pending[0] = null;
+            }
+        };
+        FrameScheduler deadlineScheduler = new FrameScheduler(deadlineRuntime, deadlineDriver, deadlineRuntime.errors::add, 10);
+        List<Integer> deadlineOrder = new ArrayList<>();
+        FrameScheduler.FrameChannel[] sparse = new FrameScheduler.FrameChannel[10];
+        for (int i = 0; i < sparse.length; i++) {
+            final int id = i;
+            sparse[i] = deadlineScheduler.openChannel(new Object(), (tick, quota) -> {
+                deadlineOrder.add(id);
+                if (id == 0 || id == 4 || id == 9) sparse[id].requestFrame();
+                return 1;
+            }, 1);
+        }
+        sparse[0].requestFrame();
+        sparse[4].requestFrame();
+        sparse[9].requestFrame();
+        for (int frame = 0; frame < 9; frame++) {
+            assertNotNull(pending[0]);
+            FrameDriver.Callback cb = pending[0];
+            pending[0] = null;
+            long now = System.nanoTime();
+            cb.onFrame(now, now + 50_000L, now + 16_000_000L);
+        }
+        assertEquals(Arrays.asList(0, 4, 9, 0, 4, 9, 0, 4, 9), deadlineOrder);
+        deadlineScheduler.close();
+    }
 }

@@ -30,6 +30,7 @@ public final class ViewScope implements AutoCloseable {
     private ErrorSink errors;
     private boolean ownerStarted = true;
     private boolean locallyVisible = true;
+    private long activeNotificationCount;
     private final List<AutoCloseable> bindings = new ArrayList<>();
     private final List<BoundedMailbox> mailboxes = new ArrayList<>();
     private BoundedMailbox[] mailboxSnapshot = EMPTY_MAILBOXES;
@@ -37,11 +38,16 @@ public final class ViewScope implements AutoCloseable {
         @Override public void onViewAttachedToWindow(View target) {
             if (!lifecycle.admissionClosed() && parentAdmissionOpen()) {
                 if (ownsResources) resources.refreshConfiguration();
-                if (lifecycle.trySetAttached(true)) refreshOwner();
+                if (lifecycle.admissionClosed() || !parentAdmissionOpen()) return;
+                long before = activeNotificationCount;
+                if (!lifecycle.trySetAttached(true)) return;
+                if (activeNotificationCount == before) refreshOwner();
             }
         }
         @Override public void onViewDetachedFromWindow(View target) {
-            if (lifecycle.trySetAttached(false)) refreshOwner();
+            long before = activeNotificationCount;
+            if (!lifecycle.trySetAttached(false)) return;
+            if (activeNotificationCount == before) refreshOwner();
         }
     };
     ViewScope(WindowSession session, View view, String namespace) {
@@ -52,6 +58,11 @@ public final class ViewScope implements AutoCloseable {
         boolean attachedListener = false;
         try {
             lifecycle.onClose(this::releaseOwned);
+            // Registered before any caller can obtain lifecycle() so mailboxes sync before external observers.
+            lifecycle.observeActive(active -> {
+                activeNotificationCount++;
+                syncMailboxes();
+            });
             view.addOnAttachStateChangeListener(attachment);
             attachedListener = true;
             lifecycle.setAttached(view.isAttachedToWindow()); refreshOwner();
@@ -94,10 +105,27 @@ public final class ViewScope implements AutoCloseable {
     void refreshOwner() {
         if (lifecycle.admissionClosed()) return;
         boolean parentOpen = parentAdmissionOpen();
-        if (!lifecycle.trySetStarted(parentOpen && session.started() && ownerStarted)) return;
+        boolean targetStarted = parentOpen && session.started() && ownerStarted;
+        boolean targetVisible = parentOpen && session.visible() && locallyVisible;
+        long before = activeNotificationCount;
+        // Apply false before true so an inactive target never flashes active between the two calls.
+        if (!targetVisible) {
+            if (!lifecycle.trySetVisible(false)) return;
+            if (lifecycle.admissionClosed()) return;
+            parentOpen = parentAdmissionOpen();
+            targetStarted = parentOpen && session.started() && ownerStarted;
+            if (!lifecycle.trySetStarted(targetStarted)) return;
+        } else {
+            if (!lifecycle.trySetStarted(targetStarted)) return;
+            if (lifecycle.admissionClosed()) return;
+            parentOpen = parentAdmissionOpen();
+            targetVisible = parentOpen && session.visible() && locallyVisible;
+            if (!lifecycle.trySetVisible(targetVisible)) return;
+        }
         if (lifecycle.admissionClosed()) return;
-        parentOpen = parentAdmissionOpen();
-        if (!lifecycle.trySetVisible(parentOpen && session.visible() && locallyVisible)) return;
+        if (activeNotificationCount == before) syncMailboxes();
+    }
+    private void syncMailboxes() {
         if (lifecycle.admissionClosed()) return;
         int count = mailboxes.size();
         if (count == 0) return;

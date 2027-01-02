@@ -124,4 +124,24 @@ public class ResourceScopePlatformTest {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         assertTrue("remove() on another MainThreadDispatcher instance must not cancel first's callback", firstRan[0]);
     }
+
+    @Test public void closedScopeOperationsReportAccurateClosedMessage() {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            ResourceScope scope = new ResourceScope(MainThreadDispatcher.shared(), activity, "host", 4);
+            scope.close();
+            IllegalStateException ownsError = assertThrows(IllegalStateException.class,
+                    () -> scope.owns(activity.getResources()));
+            IllegalStateException refreshError = assertThrows(IllegalStateException.class,
+                    scope::refreshConfiguration);
+            IllegalStateException spError = assertThrows(IllegalStateException.class,
+                    () -> scope.spToPixels(14f));
+            for (IllegalStateException error : new IllegalStateException[] {ownsError, refreshError, spError}) {
+                assertTrue("message must identify closed ResourceScope: " + error.getMessage(),
+                        error.getMessage().contains("ResourceScope is closed"));
+                assertFalse("message must not falsely mention unit conversions for non-conversion ops: " + error.getMessage(),
+                        error.getMessage().contains("unit conversions"));
+            }
+        }
+    }
 }

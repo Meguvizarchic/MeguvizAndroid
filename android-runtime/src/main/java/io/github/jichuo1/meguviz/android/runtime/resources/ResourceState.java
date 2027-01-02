@@ -23,7 +23,6 @@ public final class ResourceState implements AutoCloseable {
     public interface DerivedValue { }
     private final OwnerDispatcher owner;
     private final String namespace;
-    private final int capacity;
     private final EpochDomain resources, theme;
     private final BoundedLru cache;
     /** Owner-thread lookup probe; cleared immediately after lookup so reentrant resolvers stay safe. */
@@ -35,7 +34,6 @@ public final class ResourceState implements AutoCloseable {
         if (capacity < 1) throw new IllegalArgumentException("Capacity must be positive, got " + capacity);
         this.owner = Objects.requireNonNull(owner, "owner"); owner.checkOwner();
         this.namespace = Objects.requireNonNull(namespace, "namespace"); this.snapshot = Objects.requireNonNull(snapshot, "snapshot");
-        this.capacity = capacity;
         this.cache = new BoundedLru(capacity);
         resources = new EpochDomain(owner); theme = new EpochDomain(owner);
     }
@@ -121,7 +119,11 @@ public final class ResourceState implements AutoCloseable {
     public <T extends DerivedValue> T resolve(String requestedNamespace, String resolver, int version,
                                             String descriptor, int mask, Class<T> type, Supplier<T> resolve) {
         requireOpen(); checkMask(mask);
-        if (!namespace.equals(requestedNamespace)) throw new IllegalArgumentException("Namespace mismatch: resolve() was called with a namespace other than the one this ResourceState was created for. Use the ResourceState of that namespace.");
+        if (!namespace.equals(requestedNamespace)) {
+            throw new IllegalArgumentException("Namespace mismatch: expected '" + namespace
+                    + "', got '" + requestedNamespace
+                    + "'. Use the ResourceState created for the requested namespace.");
+        }
         if (version < 1) throw new IllegalArgumentException("Resolver version must be positive, got " + version);
         Objects.requireNonNull(resolver, "resolver");
         Objects.requireNonNull(descriptor, "descriptor");

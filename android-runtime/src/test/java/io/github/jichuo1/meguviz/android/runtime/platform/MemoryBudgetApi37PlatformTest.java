@@ -119,4 +119,146 @@ public class MemoryBudgetApi37PlatformTest {
             liveThread.join(5000);
         }
     }
+
+    @Test public void quittingLooperPostFalseAndThrowingHandlerStillUnregister() throws Exception {
+        // 1. Live HandlerThread blocked inside a task while quitSafely() is active:
+        //    isAlive() == true AND post() == false. Must still unregister both scopes immediately.
+        HandlerThread quitting = new HandlerThread("budget-quitting-owner");
+        quitting.start();
+        Looper quittingLooper = quitting.getLooper();
+        assertNotNull(quittingLooper);
+        Handler cachedHandler = new Handler(quittingLooper);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        assertTrue(cachedHandler.post(() -> {
+            entered.countDown();
+            try { release.await(5, TimeUnit.SECONDS); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        }));
+        assertTrue(entered.await(5, TimeUnit.SECONDS));
+        quitting.quitSafely();
+        assertTrue("quitting thread must still be alive while blocked", quitting.isAlive());
+        assertFalse("quitting Looper must reject posts", cachedHandler.post(() -> { }));
+
+        List<Boolean> unregistered = Collections.synchronizedList(new ArrayList<>());
+        try {
+            MemoryBudgetApi37.scheduleUnregister(null, cachedHandler, quittingLooper, null,
+                    true, true, unregistered::add);
+            assertEquals("post()==false on live quitting thread must unregister both domains",
+                    java.util.Arrays.asList(Boolean.FALSE, Boolean.TRUE), unregistered);
+        } finally {
+            release.countDown();
+            quitting.join(5000);
+        }
+
+        // 2. Non-fatal exception thrown by Handler.post() must also fall back to immediate unregister.
+        HandlerThread alive = new HandlerThread("budget-throwing-owner");
+        alive.start();
+        try {
+            Looper aliveLooper = alive.getLooper();
+            Handler throwingHandler = new Handler(aliveLooper) {
+                @Override public boolean sendMessageAtTime(android.os.Message msg, long uptimeMillis) {
+                    throw new IllegalStateException("queue unavailable");
+                }
+            };
+            unregistered.clear();
+            MemoryBudgetApi37.scheduleUnregister(null, throwingHandler, aliveLooper, null,
+                    true, true, unregistered::add);
+            assertEquals(java.util.Arrays.asList(Boolean.FALSE, Boolean.TRUE), unregistered);
+        } finally {
+            alive.quitSafely();
+            alive.join(5000);
+        }
+    }
+
+    @Test public void hubFanoutReentrancyAndSharedLooperTeardownWorkCleanly() throws Exception {
+        // 1. SharedLooperLease reuses one daemon thread and handler across subscribers, then quits at 0.
+        MemoryBudgetObserver.SharedLooperLease first = MemoryBudgetObserver.acquireSharedLooper();
+        MemoryBudgetObserver.SharedLooperLease second = MemoryBudgetObserver.acquireSharedLooper();
+        try {
+            assertSame(first.thread, second.thread);
+            assertSame(first.looper, second.looper);
+            assertSame(first.handler, second.handler);
+            assertTrue(first.thread.isDaemon());
+            assertTrue(first.thread.isAlive());
+        } finally {
+            MemoryBudgetObserver.releaseSharedLooper(first);
+            assertTrue("thread must stay alive while second subscriber remains", second.thread.isAlive());
+            MemoryBudgetObserver.releaseSharedLooper(second);
+        }
+        second.thread.join(5000);
+        assertFalse("shared daemon thread must exit after last subscriber releases", second.thread.isAlive());
+
+        // Re-acquiring after 0 subscribers starts a fresh healthy thread.
+        MemoryBudgetObserver.SharedLooperLease third = MemoryBudgetObserver.acquireSharedLooper();
+        try {
+            assertNotSame(first.thread, third.thread);
+            assertTrue(third.thread.isAlive());
+        } finally {
+            MemoryBudgetObserver.releaseSharedLooper(third);
+        }
+        third.thread.join(5000);
+        assertFalse(third.thread.isAlive());
+
+        // 2. HubSlot fanout: reentrant removal suppresses cancelled sibling, non-fatal throw keeps delivering,
+        //    and Relay.detach() clears hub/callback references.
+        Class<?> subClass = Class.forName(MemoryBudgetApi37.class.getName() + "$Subscriber");
+        Constructor<?> subCtor = subClass.getDeclaredConstructor(LongConsumer.class);
+        subCtor.setAccessible(true);
+        Field callbackField = subClass.getDeclaredField("callback");
+        callbackField.setAccessible(true);
+
+        Class<?> hubClass = Class.forName(MemoryBudgetApi37.class.getName() + "$HubSlot");
+        Constructor<?> hubCtor = hubClass.getDeclaredConstructor(
+                MemoryBudgetManager.class, boolean.class, Looper.class, Handler.class, subClass);
+        hubCtor.setAccessible(true);
+        Method addMethod = hubClass.getDeclaredMethod("add", subClass);
+        addMethod.setAccessible(true);
+        Method removeMethod = hubClass.getDeclaredMethod("remove", subClass);
+        removeMethod.setAccessible(true);
+        Field relayField = hubClass.getDeclaredField("relay");
+        relayField.setAccessible(true);
+
+        List<String> events = new ArrayList<>();
+        Object[] sub2Holder = new Object[1];
+        Object sub1 = subCtor.newInstance((LongConsumer) value -> {
+            events.add("sub1:" + value);
+            try { callbackField.set(sub2Holder[0], null); }
+            catch (IllegalAccessException failure) { throw new AssertionError(failure); }
+            throw new IllegalStateException("sub1 boom");
+        });
+        Object sub2 = subCtor.newInstance((LongConsumer) value -> events.add("sub2:" + value));
+        Object sub3 = subCtor.newInstance((LongConsumer) value -> events.add("sub3:" + value));
+        sub2Holder[0] = sub2;
+
+        Object hub = hubCtor.newInstance(null, false, Looper.getMainLooper(), new Handler(Looper.getMainLooper()), sub1);
+        addMethod.invoke(hub, sub2);
+        addMethod.invoke(hub, sub3);
+        Object relay = relayField.get(hub);
+        Method onOverBudget = relay.getClass().getDeclaredMethod("onOverBudget", long.class);
+        onOverBudget.setAccessible(true);
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class, () -> {
+            try { onOverBudget.invoke(relay, 4096L); }
+            catch (java.lang.reflect.InvocationTargetException wrapped) {
+                Throwable cause = wrapped.getCause();
+                if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+                throw new AssertionError(cause);
+            }
+        });
+        assertEquals("sub1 boom", thrown.getMessage());
+        assertEquals("cancelled sub2 skipped, sub3 still notified despite sub1 throw",
+                java.util.Arrays.asList("sub1:4096", "sub3:4096"), events);
+
+        assertFalse((Boolean) removeMethod.invoke(hub, sub1));
+        assertFalse((Boolean) removeMethod.invoke(hub, sub2));
+        assertTrue((Boolean) removeMethod.invoke(hub, sub3));
+
+        Method detach = relay.getClass().getDeclaredMethod("detach");
+        detach.setAccessible(true);
+        detach.invoke(relay);
+        Field hubField = relay.getClass().getDeclaredField("hub");
+        hubField.setAccessible(true);
+        assertNull("detached relay must drop hub reference", hubField.get(relay));
+    }
 }

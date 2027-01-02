@@ -9,10 +9,11 @@
           "legacyAndCopiedBudgetValuesWorkAcrossRefreshRatesAndLateFrames",
           "oneDriverKeepsReentryCancellationAndOwnerIsolation",
           "primitiveDeadlineAccessorsMatchBoxedValues",
-          "unboxedWorkBudgetAndPresentationAccessorsHandleNullAndOverflow"
+          "unboxedWorkBudgetAndPresentationAccessorsHandleNullAndOverflow",
+          "nonPositivePresentationWithUsableDeadlineReportsNullPresentation"
         ],
         "sdks": [],
-        "expected_cases": 4,
+        "expected_cases": 5,
         "source": "android-runtime/src/test/java/io/github/jichuo1/meguviz/android/runtime/core/FrameBudgetContractTest.java"
       },
       "io.github.jichuo1.meguviz.android.runtime.core.FrameBufferReuseContractTest": {
@@ -38,10 +39,11 @@
           "closedChannelRetainsNeitherSharedSchedulerNorCallbacks",
           "fatalErrorInChannelIsNotMaskedByFinallyScheduleFailure",
           "bitmapRotationAndOver64ChannelsPreserveOrderAndNonFatalErrorPropagates",
-          "deadlineSlicingOver64MultiWordRemovalAndBatchShrinkHold"
+          "deadlineSlicingOver64MultiWordRemovalAndBatchShrinkHold",
+          "sparseChannelDeferredCursorEliminatesStarvationAndBudgetLatchHolds"
         ],
         "sdks": [],
-        "expected_cases": 9,
+        "expected_cases": 10,
         "source": "android-runtime/src/test/java/io/github/jichuo1/meguviz/android/runtime/core/FrameSchedulerContractTest.java"
       },
       "io.github.jichuo1.meguviz.android.runtime.core.LifecycleContractTest": {
@@ -97,10 +99,11 @@
           "setPausedCleanupFailureStillReleasesCancelledCommandsAndCloses",
           "callbackClosingMailboxBeforeThrowingStillReportsToErrorSink",
           "offersBatchRejectsReentrantMutationDuringSubmit",
-          "lockFreeRejectSingleBatchDeadlineFairnessParentGateAndOwnerCloseListener"
+          "lockFreeRejectSingleBatchDeadlineFairnessParentGateAndOwnerCloseListener",
+          "adaptiveDeadlineDrainAndInlineScheduledBatchAdmissionPreserveContract"
         ],
         "sdks": [],
-        "expected_cases": 22,
+        "expected_cases": 23,
         "source": "android-runtime/src/test/java/io/github/jichuo1/meguviz/android/runtime/core/MailboxContractTest.java"
       },
       "io.github.jichuo1.meguviz.android.runtime.core.MailboxConvenienceContractTest": {
@@ -185,13 +188,14 @@
         "methods": [
           "nonPositiveDeadlineIsReportedAsUnknownSoConsumersKeepTheirBudget",
           "disabledAndEnabledDriversCanCancelAndReleaseOwnership",
-          "mainThreadHubSharesPlatformCallbackIsolatesFailuresAndClearsWhenIdle"
+          "mainThreadHubSharesPlatformCallbackIsolatesFailuresAndClearsWhenIdle",
+          "mainLooperHubReusesSlotNonMainLooperClearsOnIdleAndMultiClientRotatesFairly"
         ],
         "sdks": [
           27,
           37
         ],
-        "expected_cases": 6,
+        "expected_cases": 8,
         "source": "android-runtime/src/test/java/io/github/jichuo1/meguviz/android/runtime/platform/BudgetFrameDriverPlatformTest.java"
       },
       "io.github.jichuo1.meguviz.android.runtime.platform.BudgetFrameDriverVsyncFallbackTest": {
@@ -225,12 +229,14 @@
       "io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetApi37PlatformTest": {
         "methods": [
           "defaultOverloadsReturnNullWithoutSpawningThreadBeforeApi37Minor2",
-          "closeDetachesImmediatelyAndSurvivesDeadOrLiveForeignObserverThread"
+          "closeDetachesImmediatelyAndSurvivesDeadOrLiveForeignObserverThread",
+          "quittingLooperPostFalseAndThrowingHandlerStillUnregister",
+          "hubFanoutReentrancyAndSharedLooperTeardownWorkCleanly"
         ],
         "sdks": [
           37
         ],
-        "expected_cases": 2,
+        "expected_cases": 4,
         "source": "android-runtime/src/test/java/io/github/jichuo1/meguviz/android/runtime/platform/MemoryBudgetApi37PlatformTest.java"
       },
       "io.github.jichuo1.meguviz.android.runtime.platform.MemoryBudgetObserverTest": {
@@ -249,7 +255,8 @@
           "sameThemeApplyStyleRequiresExplicitEpochInvalidation",
           "unchangedRefreshPreservesTokenAndMainThreadDispatcherGuardsNulls",
           "spToPixelsRejectsNonFiniteInputs",
-          "mainThreadDispatcherDclDispatchAndInstanceRemoveIsolation"
+          "mainThreadDispatcherDclDispatchAndInstanceRemoveIsolation",
+          "closedScopeOperationsReportAccurateClosedMessage"
         ],
         "sdks": [
           27,
@@ -257,7 +264,7 @@
           30,
           37
         ],
-        "expected_cases": 16,
+        "expected_cases": 20,
         "source": "android-runtime/src/test/java/io/github/jichuo1/meguviz/android/runtime/resources/ResourceScopePlatformTest.java"
       },
       "io.github.jichuo1.meguviz.android.runtime.resources.ResourceStateTest": {
@@ -266,10 +273,11 @@
           "namespaceDisplayAliasAndLruBoundAreReal",
           "closeClearsCacheAndRejectsOldTokens",
           "resolveValidatesSupplierOnHitAndHandlesReentrantSameKeyWithoutOverEvicting",
-          "trimCacheAndClearCacheEvictWithoutInvalidatingTokens"
+          "trimCacheAndClearCacheEvictWithoutInvalidatingTokens",
+          "mismatchErrorIncludesNamespacesAndDeadCapacityFieldIsAbsent"
         ],
         "sdks": [],
-        "expected_cases": 5,
+        "expected_cases": 6,
         "source": "android-runtime/src/test/java/io/github/jichuo1/meguviz/android/runtime/resources/ResourceStateTest.java"
       }
     },
@@ -284,6 +292,36 @@
         "sdks": [],
         "expected_cases": 4,
         "source": "android-window/src/test/java/io/github/jichuo1/meguviz/android/window/WindowModelsTest.java"
+      },
+      "io.github.jichuo1.meguviz.android.window.InsetsSlotDynamicRtlTest": {
+        "methods": [
+          "postFirstApplyDynamicRtlFlipAndRoundTripRebaseWithoutDrift"
+        ],
+        "sdks": [
+          27,
+          29,
+          30,
+          37
+        ],
+        "expected_cases": 4,
+        "source": "android-window/src/test/java/io/github/jichuo1/meguviz/android/window/InsetsSlotDynamicRtlTest.java"
+      },
+      "io.github.jichuo1.meguviz.android.window.WindowOrderingContractTest": {
+        "methods": [
+          "windowAndViewObserveActiveSeeSynchronizedChildrenMailboxesAndChannels",
+          "trySetStartedAndTrySetVisibleReturnFalseAndClearTrueAfterExceptionClose",
+          "refreshActivityCancelsSubsequentChannelsWhenEarlierChannelThrows",
+          "decorAttachRefreshesOwnedChildViewScopeResources",
+          "viewScopeRefreshOwnerDoesNotFlickerActiveWhenParentHidden"
+        ],
+        "sdks": [
+          27,
+          29,
+          30,
+          37
+        ],
+        "expected_cases": 20,
+        "source": "android-window/src/test/java/io/github/jichuo1/meguviz/android/window/WindowOrderingContractTest.java"
       },
       "io.github.jichuo1.meguviz.android.window.WindowPlatformTest": {
         "methods": [
@@ -367,7 +405,9 @@
           "stopStartViewDestroyAndDialogDismissHaveSeparateOwnership",
           "manualOwnerAfterCloseAndBindViewOwnerDuringParentClosingAreSafe",
           "onDestroyClosesSynchronouslyEvenAfterBackgroundRequestClose",
-          "plainActivityBindingSiblingIsolationAndDuplicateBindingRejection"
+          "plainActivityBindingSiblingIsolationAndDuplicateBindingRejection",
+          "boundScopesUsesWeakReferenceAndReleasesUnclosedScope",
+          "bindActivityWindowHandlesOnStartBeforeAttachAndStoppedDecorTransition"
         ],
         "sdks": [
           27,
@@ -375,7 +415,7 @@
           30,
           37
         ],
-        "expected_cases": 16,
+        "expected_cases": 24,
         "source": "android-lifecycle/src/test/java/io/github/jichuo1/meguviz/android/lifecycle/LifecycleAdaptersTest.java"
       },
       "io.github.jichuo1.meguviz.android.lifecycle.OpenWindowTest": {
@@ -383,7 +423,8 @@
           "destroyedActivityIsRefusedBeforeAnythingIsOpened",
           "explicitNamespaceIsKeptAndOtherThreadsAreRefused",
           "oneCallMatchesOpenThenBindThroughStopStartAndDestroy",
-          "refusedSecondOwnerLeavesTheFirstSessionAndTheLifecycleUntouched"
+          "refusedSecondOwnerLeavesTheFirstSessionAndTheLifecycleUntouched",
+          "openWindowAndBindWindowAutoForwardConfigurationChangesAndUnregisterOnClose"
         ],
         "sdks": [
           27,
@@ -391,7 +432,7 @@
           30,
           37
         ],
-        "expected_cases": 16,
+        "expected_cases": 20,
         "source": "android-lifecycle/src/test/java/io/github/jichuo1/meguviz/android/lifecycle/OpenWindowTest.java"
       }
     },
