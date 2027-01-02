@@ -10,6 +10,7 @@ package io.github.jichuo1.meguviz.android.window;
 
 import android.view.View;
 import android.view.ViewTreeObserver;
+import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import io.github.jichuo1.meguviz.android.runtime.core.ErrorSink;
 import io.github.jichuo1.meguviz.android.runtime.core.Registration;
@@ -24,21 +25,23 @@ public final class ObserverRegistration {
      * tracks attach/detach and {@link ViewTreeObserver} merging, suppresses invocations while
      * {@code scope} is inactive or closing, and unregisters both listeners on close.
      */
-    @NonNull public static Registration onPreDraw(@NonNull ViewScope scope, @NonNull Runnable callback) {
+    @MainThread @NonNull
+    public static Registration onPreDraw(@NonNull ViewScope scope, @NonNull Runnable callback) {
         Objects.requireNonNull(scope, "scope").checkOpen(); Objects.requireNonNull(callback, "callback");
         View view = scope.view();
         PreDrawBinding binding = new PreDrawBinding(scope, callback);
-        Registration result = new Registration(scope.dispatcher(), () -> {
-            try { binding.lease.close(); } finally { view.removeOnAttachStateChangeListener(binding); }
-        });
+        Registration result = new Registration(scope.dispatcher(), () -> binding.close(view));
         scope.own(result);
         try {
             view.addOnAttachStateChangeListener(binding);
             if (view.isAttachedToWindow()) binding.lease.attach(view.getViewTreeObserver());
         } catch (Throwable failure) {
             try { result.close(); }
-            catch (Throwable cleanup) { if (cleanup != failure) failure.addSuppressed(cleanup); }
-            throw failure;
+            catch (Throwable cleanup) { failure = Cleanup.combine(failure, cleanup); }
+            Cleanup.rethrowFatal(failure);
+            if (failure instanceof Error) throw (Error) failure;
+            if (failure instanceof RuntimeException) throw (RuntimeException) failure;
+            throw new IllegalStateException("PreDraw observer registration failed", failure);
         }
         return result;
     }
@@ -46,7 +49,7 @@ public final class ObserverRegistration {
     private static final class PreDrawBinding
             implements ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener, ObserverLease.Access<ViewTreeObserver> {
         private final ViewScope scope;
-        private final Runnable callback;
+        private Runnable callback;
         final ObserverLease<ViewTreeObserver> lease;
 
         PreDrawBinding(ViewScope scope, Runnable callback) {
@@ -55,10 +58,32 @@ public final class ObserverRegistration {
             this.lease = new ObserverLease<>(this);
         }
 
+        void close(View view) {
+            callback = null;
+            Throwable first = null;
+            try { lease.close(); }
+            catch (Throwable failure) { first = Cleanup.combine(first, failure); }
+            try {
+                // If an earlier floating VTO merged into the live view tree before attach notification,
+                // lease.close() saw the old VTO as dead; remove from the current live VTO too.
+                ViewTreeObserver current = view.getViewTreeObserver();
+                if (current != null && current.isAlive()) current.removeOnPreDrawListener(this);
+            } catch (Throwable failure) { first = Cleanup.combine(first, failure); }
+            try { view.removeOnAttachStateChangeListener(this); }
+            catch (Throwable failure) { first = Cleanup.combine(first, failure); }
+            if (first != null) {
+                Cleanup.rethrowFatal(first);
+                if (first instanceof Error) throw (Error) first;
+                if (first instanceof RuntimeException) throw (RuntimeException) first;
+                throw new IllegalStateException("PreDraw observer cleanup failed", first);
+            }
+        }
+
         @Override public boolean onPreDraw() {
-            if (!lease.isClosed() && scope.lifecycle().isActive() && scope.parentAdmissionOpen()) {
+            Runnable action = callback;
+            if (action != null && !lease.isClosed() && scope.lifecycle().isActive() && scope.parentAdmissionOpen()) {
                 ErrorSink sink = scope.errors();
-                try { callback.run(); } catch (Throwable failure) { scope.fail(failure, sink); }
+                try { action.run(); } catch (Throwable failure) { scope.fail(failure, sink); }
             }
             return true;
         }

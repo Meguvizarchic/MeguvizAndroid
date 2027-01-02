@@ -9,12 +9,19 @@
 package io.github.jichuo1.meguviz.android.runtime.core;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
 /** One platform driver, stable batches and rotating service opportunities. */
 public final class FrameScheduler implements AutoCloseable {
     @FunctionalInterface public interface FrameWork { int drain(FrameTick tick, int quota); }
+    /** Aligned with UiScheduler's fixed 1ms platform tail reserve to avoid double deduction on nested loops. */
+    private static final long DEADLINE_RESERVE_NANOS = 1_000_000L;
+    private static final int SHRINK_MIN_LENGTH = 64;
+    private static final int SHRINK_FLOOR_LENGTH = 16;
+    private static final int SHRINK_HYSTERESIS_FRAMES = 8;
+
     private final OwnerDispatcher owner;
     private final FrameDriver driver;
     private final Failures failures;
@@ -30,8 +37,11 @@ public final class FrameScheduler implements AutoCloseable {
     private boolean draining;
     private boolean closed;
     private int pendingCount;
-    /** Pending bitmask for channels at indices 0..63; enables O(pending) dispatch when size <= 64. */
+    /** Pending bitmask for channels at indices 0..63; enables O(pending) dispatch on the single-word fast path. */
     private long pendingBits;
+    /** Lazily allocated overflow pending words for channels at indices >= 64. */
+    private long[] extraPendingBits;
+    private int lowWatermarkFrames;
     private int cursor;
     private long sequence;
     /** Reused per-frame snapshot buffer; grows with the channel count. Package-private for contract tests. */
@@ -39,10 +49,10 @@ public final class FrameScheduler implements AutoCloseable {
 
     /** Creates an owner-thread frame scheduler backed by {@code driver} with a positive per-frame {@code globalQuota}. */
     public FrameScheduler(OwnerDispatcher owner, FrameDriver driver, ErrorSink sink, int globalQuota) {
-        this.owner = Objects.requireNonNull(owner);
-        this.driver = Objects.requireNonNull(driver);
+        this.owner = Objects.requireNonNull(owner, "owner");
+        this.driver = Objects.requireNonNull(driver, "driver");
         failures = new Failures(sink);
-        if (globalQuota <= 0) throw new IllegalArgumentException("Positive global quota required");
+        if (globalQuota <= 0) throw new IllegalArgumentException("Positive global quota required, got " + globalQuota);
         this.globalQuota = globalQuota;
         owner.checkOwner();
     }
@@ -50,13 +60,15 @@ public final class FrameScheduler implements AutoCloseable {
     /**
      * Opens a frame channel with a positive per-frame {@code quota} on the owner thread.
      * {@code identity} is compared by reference ({@code ==}) to prevent duplicate channels for the
-     * same logical owner. Up to 64 channels use a bitmask for O(pending) dispatch.
+     * same logical owner. Up to 64 channels use a single-word bitmask for O(pending) dispatch;
+     * larger counts expand seamlessly to multi-word {@code long[]} bitsets.
      */
     public FrameChannel openChannel(Object identity, FrameWork callback, int quota) {
         owner.checkOwner();
         if (closed) throw new IllegalStateException("Scheduler closed: openChannel() was refused because this FrameScheduler is closed. A closed scheduler cannot be reopened; create a new one for the new owner.");
-        if (quota <= 0) throw new IllegalArgumentException("Positive channel quota required");
-        Objects.requireNonNull(identity); Objects.requireNonNull(callback);
+        if (quota <= 0) throw new IllegalArgumentException("Positive channel quota required, got " + quota);
+        Objects.requireNonNull(identity, "identity");
+        Objects.requireNonNull(callback, "callback");
         for (int i = 0, n = channels.size(); i < n; i++) {
             if (channels.get(i).identity == identity) throw new IllegalStateException("Owner already has a frame driver channel");
         }
@@ -66,12 +78,43 @@ public final class FrameScheduler implements AutoCloseable {
         return channel;
     }
 
+    private long getPendingWord(int word) {
+        if (word == 0) return pendingBits;
+        int extraIndex = word - 1;
+        return extraPendingBits != null && extraIndex < extraPendingBits.length ? extraPendingBits[extraIndex] : 0L;
+    }
+
+    private void setPendingWord(int word, long value) {
+        if (word == 0) {
+            pendingBits = value;
+            return;
+        }
+        int extraIndex = word - 1;
+        if (value == 0L && (extraPendingBits == null || extraIndex >= extraPendingBits.length)) return;
+        ensureExtraWords(extraIndex + 1);
+        extraPendingBits[extraIndex] = value;
+    }
+
+    private void ensureExtraWords(int needed) {
+        if (extraPendingBits == null) {
+            extraPendingBits = new long[Math.max(1, needed)];
+        } else if (extraPendingBits.length < needed) {
+            extraPendingBits = Arrays.copyOf(extraPendingBits, needed);
+        }
+    }
+
     private void markPending(FrameChannel channel) {
         if (!channel.pending) {
             channel.pending = true;
             pendingCount++;
             int idx = channel.index;
-            if (idx >= 0 && idx < 64) pendingBits |= (1L << idx);
+            if (idx >= 0 && idx < 64) {
+                pendingBits |= (1L << idx);
+            } else if (idx >= 64) {
+                int extraIndex = (idx - 64) >>> 6;
+                ensureExtraWords(extraIndex + 1);
+                extraPendingBits[extraIndex] |= (1L << (idx & 63));
+            }
         }
     }
 
@@ -80,7 +123,14 @@ public final class FrameScheduler implements AutoCloseable {
             channel.pending = false;
             pendingCount--;
             int idx = channel.index;
-            if (idx >= 0 && idx < 64) pendingBits &= ~(1L << idx);
+            if (idx >= 0 && idx < 64) {
+                pendingBits &= ~(1L << idx);
+            } else if (idx >= 64 && extraPendingBits != null) {
+                int extraIndex = (idx - 64) >>> 6;
+                if (extraIndex < extraPendingBits.length) {
+                    extraPendingBits[extraIndex] &= ~(1L << (idx & 63));
+                }
+            }
         }
     }
 
@@ -91,12 +141,26 @@ public final class FrameScheduler implements AutoCloseable {
         channels.remove(idx);
         int remaining = channels.size();
         for (int i = idx; i < remaining; i++) channels.get(i).index = i;
-        if (idx < 64) {
-            long lowMask = idx == 0 ? 0L : (1L << idx) - 1L;
-            long low = pendingBits & lowMask;
-            long high = (pendingBits >>> 1) & ~lowMask;
-            pendingBits = low | high;
-            if (remaining >= 64 && channels.get(63).pending) pendingBits |= (1L << 63);
+        int maxWord = remaining == 0 ? 0 : (remaining >>> 6);
+        if (extraPendingBits != null && maxWord < extraPendingBits.length) maxWord = extraPendingBits.length;
+        int startWord = idx >>> 6;
+        int bit = idx & 63;
+        long current = getPendingWord(startWord);
+        long lowMask = bit == 0 ? 0L : (1L << bit) - 1L;
+        long nextBit0 = startWord + 1 <= maxWord ? (getPendingWord(startWord + 1) & 1L) : 0L;
+        setPendingWord(startWord, (current & lowMask) | ((current >>> 1) & ~lowMask) | (nextBit0 << 63));
+        for (int word = startWord + 1; word <= maxWord; word++) {
+            long wordBits = getPendingWord(word);
+            long carry = word + 1 <= maxWord ? (getPendingWord(word + 1) & 1L) : 0L;
+            setPendingWord(word, (wordBits >>> 1) | (carry << 63));
+        }
+        if (remaining <= 64) {
+            extraPendingBits = null;
+        } else if (extraPendingBits != null) {
+            int neededWords = (remaining - 1) >>> 6;
+            if (neededWords < extraPendingBits.length) {
+                extraPendingBits = Arrays.copyOf(extraPendingBits, neededWords);
+            }
         }
     }
 
@@ -124,6 +188,21 @@ public final class FrameScheduler implements AutoCloseable {
         }
     }
 
+    private int snapshotWord(long bits, int wordBase, BatchEntry[] batch, int count) {
+        while (bits != 0L) {
+            int bit = Long.numberOfTrailingZeros(bits);
+            bits &= bits - 1L;
+            FrameChannel channel = channels.get(wordBase + bit);
+            channel.pending = false;
+            pendingCount--;
+            BatchEntry entry = batch[count];
+            if (entry == null) { entry = new BatchEntry(); batch[count] = entry; }
+            entry.reset(channel, channel.cancellation);
+            count++;
+        }
+        return count;
+    }
+
     private void onFrame(long time, boolean hasDeadline, long deadline, long presentation) {
         owner.checkOwner();
         if (closed || !scheduled) return;
@@ -142,7 +221,10 @@ public final class FrameScheduler implements AutoCloseable {
         if (batch.length < size) {
             BatchEntry[] grown = new BatchEntry[size];
             batch = grown;
-            if (reusing) batchEntries = grown;
+            if (reusing) {
+                batchEntries = grown;
+                lowWatermarkFrames = 0;
+            }
         }
         int count = 0;
         if (pendingCount > 0) {
@@ -150,42 +232,34 @@ public final class FrameScheduler implements AutoCloseable {
                 long bits = pendingBits;
                 pendingBits = 0L;
                 long high = bits & (-1L << start);
-                while (high != 0L) {
-                    int idx = Long.numberOfTrailingZeros(high);
-                    high &= high - 1L;
-                    FrameChannel channel = channels.get(idx);
-                    channel.pending = false;
-                    pendingCount--;
-                    BatchEntry entry = batch[count];
-                    if (entry == null) { entry = new BatchEntry(); batch[count] = entry; }
-                    entry.reset(channel, channel.cancellation);
-                    count++;
-                }
+                count = snapshotWord(high, 0, batch, count);
                 long low = start == 0 ? 0L : (bits & ((1L << start) - 1L));
-                while (low != 0L) {
-                    int idx = Long.numberOfTrailingZeros(low);
-                    low &= low - 1L;
-                    FrameChannel channel = channels.get(idx);
-                    channel.pending = false;
-                    pendingCount--;
-                    BatchEntry entry = batch[count];
-                    if (entry == null) { entry = new BatchEntry(); batch[count] = entry; }
-                    entry.reset(channel, channel.cancellation);
-                    count++;
-                }
+                count = snapshotWord(low, 0, batch, count);
             } else {
-                for (int offset = 0; offset < size && pendingCount > 0; offset++) {
-                    int idx = (start + offset) % size;
-                    FrameChannel channel = channels.get(idx);
-                    if (channel.pending) {
-                        channel.pending = false;
-                        pendingCount--;
-                        if (idx < 64) pendingBits &= ~(1L << idx);
-                        BatchEntry entry = batch[count];
-                        if (entry == null) { entry = new BatchEntry(); batch[count] = entry; }
-                        entry.reset(channel, channel.cancellation);
-                        count++;
+                int wordCount = (size + 63) >>> 6;
+                int startWord = start >>> 6;
+                int startBit = start & 63;
+                long firstWordBits = getPendingWord(startWord);
+                setPendingWord(startWord, 0L);
+                long high = firstWordBits & (-1L << startBit);
+                count = snapshotWord(high, startWord << 6, batch, count);
+                for (int word = startWord + 1; word < wordCount && pendingCount > 0; word++) {
+                    long bits = getPendingWord(word);
+                    if (bits != 0L) {
+                        setPendingWord(word, 0L);
+                        count = snapshotWord(bits, word << 6, batch, count);
                     }
+                }
+                for (int word = 0; word < startWord && pendingCount > 0; word++) {
+                    long bits = getPendingWord(word);
+                    if (bits != 0L) {
+                        setPendingWord(word, 0L);
+                        count = snapshotWord(bits, word << 6, batch, count);
+                    }
+                }
+                if (pendingCount > 0 && startBit != 0) {
+                    long low = firstWordBits & ((1L << startBit) - 1L);
+                    count = snapshotWord(low, startWord << 6, batch, count);
                 }
             }
         }
@@ -194,6 +268,7 @@ public final class FrameScheduler implements AutoCloseable {
         try {
             if (count > 0) {
                 int remaining = globalQuota;
+                boolean executed = false;
                 FrameTick tick = new FrameTick(++sequence, time, hasDeadline, deadline, presentation);
                 for (int index = 0; index < count; index++) {
                     BatchEntry entry = batch[index];
@@ -202,7 +277,13 @@ public final class FrameScheduler implements AutoCloseable {
                     entry.processed = true;
                     if (channel.callback == null || entry.cancellation != channel.cancellation) continue;
                     if (remaining == 0) { markPending(channel); continue; }
+                    if (executed && hasDeadline
+                            && tick.workBudgetNanosOr(System.nanoTime(), DEADLINE_RESERVE_NANOS, 1L) == 0L) {
+                        markPending(channel);
+                        continue;
+                    }
                     int quota = Math.min(remaining, channel.quota);
+                    executed = true;
                     try {
                         int consumed = channel.callback.drain(tick, quota);
                         if (consumed < 0 || consumed > quota) throw new IllegalStateException("Frame callback violated quota");
@@ -227,6 +308,20 @@ public final class FrameScheduler implements AutoCloseable {
                     markPending(entry.channel);
                 // Drop the channel reference so a closed or replaced channel is never retained.
                 entry.channel = null;
+            }
+            if (reusing && !closed) {
+                if (batchEntries.length >= SHRINK_MIN_LENGTH && channels.size() * 4 <= batchEntries.length) {
+                    lowWatermarkFrames++;
+                    if (lowWatermarkFrames >= SHRINK_HYSTERESIS_FRAMES) {
+                        int target = Math.max(SHRINK_FLOOR_LENGTH, channels.size() * 2);
+                        if (target < batchEntries.length) {
+                            batchEntries = Arrays.copyOf(batchEntries, target);
+                        }
+                        lowWatermarkFrames = 0;
+                    }
+                } else {
+                    lowWatermarkFrames = 0;
+                }
             }
             if (primary == null) {
                 schedule();
@@ -262,6 +357,8 @@ public final class FrameScheduler implements AutoCloseable {
         }
         pendingCount = 0;
         pendingBits = 0L;
+        extraPendingBits = null;
+        lowWatermarkFrames = 0;
         // Replace the snapshot buffer wholesale; an in-flight onFrame keeps its own local array.
         batchEntries = new BatchEntry[0];
         failures.clearSink();
@@ -299,7 +396,7 @@ public final class FrameScheduler implements AutoCloseable {
             owner.checkOwner();
             if (callback == null) throw new IllegalStateException("Frame channel closed: the channel (or its scheduler) is already closed, so listeners and frame requests are refused. Open a new channel with openChannel().");
             if (closeListener != null) throw new IllegalStateException("Close listener already owned");
-            closeListener = Objects.requireNonNull(listener);
+            closeListener = Objects.requireNonNull(listener, "listener");
         }
         /** Marks this channel dirty and schedules a platform frame if none is pending. Owner thread only. */
         public void requestFrame() {

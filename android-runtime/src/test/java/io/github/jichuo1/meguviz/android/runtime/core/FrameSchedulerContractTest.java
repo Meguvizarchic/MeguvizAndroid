@@ -222,4 +222,106 @@ public class FrameSchedulerContractTest {
         assertEquals("non-fatal channel error", thrown.getMessage());
         scheduler.close();
     }
+
+    @Test public void deadlineSlicingOver64MultiWordRemovalAndBatchShrinkHold() throws Exception {
+        // 1. API 33+ deadline slicing: expired deadline still runs at least 1 channel per frame
+        //    and defers remaining channels to subsequent frames without starvation.
+        ControlledRuntime deadlineRuntime = new ControlledRuntime();
+        FrameDriver.Callback[] pendingCallback = new FrameDriver.Callback[1];
+        FrameDriver deadlineDriver = new FrameDriver() {
+            @Override public boolean request(FrameDriver.Callback callback) {
+                assertNull(pendingCallback[0]);
+                pendingCallback[0] = callback;
+                return true;
+            }
+            @Override public void remove(FrameDriver.Callback callback) {
+                if (pendingCallback[0] == callback) pendingCallback[0] = null;
+            }
+        };
+        FrameScheduler deadlineScheduler = new FrameScheduler(deadlineRuntime, deadlineDriver, deadlineRuntime.errors::add, 10);
+        List<Integer> ran = new ArrayList<>();
+        FrameScheduler.FrameChannel[] dChannels = new FrameScheduler.FrameChannel[3];
+        for (int i = 0; i < dChannels.length; i++) {
+            final int id = i;
+            dChannels[i] = deadlineScheduler.openChannel(new Object(), (tick, quota) -> { ran.add(id); return 1; }, 4);
+            dChannels[i].requestFrame();
+        }
+        for (int frame = 0; frame < 3; frame++) {
+            assertNotNull("remaining channels must stay scheduled", pendingCallback[0]);
+            FrameDriver.Callback cb = pendingCallback[0];
+            pendingCallback[0] = null;
+            long now = System.nanoTime();
+            // Deadline within 1ms reserve => workBudgetNanosOr == 0 after first channel executes.
+            cb.onFrame(now, now + 50_000L, now + 16_000_000L);
+            assertEquals("expired deadline must run exactly one channel per frame", frame + 1, ran.size());
+        }
+        assertEquals(Arrays.asList(0, 1, 2), ran);
+        assertNull("all channels drained", pendingCallback[0]);
+
+        // Legacy hasDeadline == false keeps deterministic globalQuota behavior across all 3 channels in 1 frame.
+        ran.clear();
+        for (FrameScheduler.FrameChannel ch : dChannels) ch.requestFrame();
+        FrameDriver.Callback legacyCb = pendingCallback[0];
+        pendingCallback[0] = null;
+        legacyCb.onFrame(System.nanoTime());
+        assertEquals(3, ran.size());
+        deadlineScheduler.close();
+
+        // 2. >64 channels spanning 3 words (135 channels) with cross-word removal shifts.
+        ControlledRuntime multiRuntime = new ControlledRuntime();
+        FrameScheduler multiScheduler = multiRuntime.scheduler(256);
+        List<Integer> fired = new ArrayList<>();
+        FrameScheduler.FrameChannel[] channels = new FrameScheduler.FrameChannel[135];
+        for (int i = 0; i < channels.length; i++) {
+            final int id = i;
+            channels[i] = multiScheduler.openChannel(new Object(), (tick, quota) -> { fired.add(id); return 1; }, 1);
+        }
+        int[] pendingIds = {0, 62, 63, 64, 65, 126, 127, 128, 134};
+        for (int id : pendingIds) channels[id].requestFrame();
+        // Close boundary channels across words 0, 1, and 2 before frame fires.
+        channels[10].close();
+        channels[63].close();
+        channels[64].close();
+        channels[127].close();
+        multiRuntime.frame();
+        assertEquals(Arrays.asList(0, 62, 65, 126, 128, 134), fired);
+        assertFalse(multiRuntime.hasFrame());
+
+        // Close down below 64 channels and verify extraPendingBits is cleared and single-word fast path works.
+        for (int i = 60; i < channels.length; i++) channels[i].close();
+        java.lang.reflect.Field extraBitsField = FrameScheduler.class.getDeclaredField("extraPendingBits");
+        extraBitsField.setAccessible(true);
+        assertNull("extraPendingBits must clear once channels <= 64", extraBitsField.get(multiScheduler));
+        fired.clear();
+        channels[0].requestFrame();
+        channels[59].requestFrame();
+        multiRuntime.frame();
+        assertEquals(Arrays.asList(59, 0), fired);
+        multiScheduler.close();
+
+        // 3. batchEntries high-watermark hysteresis shrink (>=64 length, 8 consecutive low frames).
+        ControlledRuntime shrinkRuntime = new ControlledRuntime();
+        FrameScheduler shrinkScheduler = shrinkRuntime.scheduler(128);
+        FrameScheduler.FrameChannel[] shrinkChannels = new FrameScheduler.FrameChannel[80];
+        for (int i = 0; i < shrinkChannels.length; i++) {
+            shrinkChannels[i] = shrinkScheduler.openChannel(new Object(), (tick, quota) -> 1, 1);
+        }
+        shrinkChannels[0].requestFrame();
+        shrinkRuntime.frame();
+        java.lang.reflect.Field batchField = FrameScheduler.class.getDeclaredField("batchEntries");
+        batchField.setAccessible(true);
+        assertTrue(((Object[]) batchField.get(shrinkScheduler)).length >= 80);
+        for (int i = 5; i < shrinkChannels.length; i++) shrinkChannels[i].close();
+        // First 7 low-watermark frames must not shrink (hysteresis).
+        for (int f = 0; f < 7; f++) {
+            shrinkChannels[0].requestFrame();
+            shrinkRuntime.frame();
+            assertTrue("hysteresis must keep buffer before frame 8", ((Object[]) batchField.get(shrinkScheduler)).length >= 80);
+        }
+        // 8th consecutive low-watermark frame shrinks batchEntries to max(16, 5 * 2) = 16.
+        shrinkChannels[0].requestFrame();
+        shrinkRuntime.frame();
+        assertEquals(16, ((Object[]) batchField.get(shrinkScheduler)).length);
+        shrinkScheduler.close();
+    }
 }

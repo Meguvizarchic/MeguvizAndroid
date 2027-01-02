@@ -8,7 +8,13 @@ android {
     lint { abortOnError = true; checkTestSources = true }
     testOptions { unitTests.isIncludeAndroidResources = true }
 }
-dependencies { api(project(":android-runtime")); api(libs.androidx.core); testImplementation(libs.junit); testImplementation("org.robolectric:robolectric:4.17") }
+dependencies {
+    api(project(":android-runtime"))
+    api(libs.androidx.core)
+    api("org.jetbrains.kotlin:kotlin-stdlib:${libs.versions.kotlin.get()}")
+    testImplementation(libs.junit)
+    testImplementation("org.robolectric:robolectric:4.17")
+}
 apply(from = rootProject.file("gradle/publish.gradle.kts"))
 val windowFixture = layout.buildDirectory.dir("generated/window-fixture")
 val copyWindowFixture by tasks.registering(Copy::class) {

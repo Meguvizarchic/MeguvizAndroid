@@ -268,6 +268,55 @@ public class RetiringRegistryTest {
         }
     }
 
+    @Test public void fibonacciStripedConcurrentAcquisitionAcrossNonPowerOfTwoBounds() throws Exception {
+        for (int maxLeases : new int[] {3, 6, 12, 16, 25}) {
+            AtomicInteger releases = new AtomicInteger();
+            RetiringRegistry<String> owner = new RetiringRegistry<>(registry("init-" + maxLeases), maxLeases, 24, releases::incrementAndGet);
+            // Exhaust all maxLeases permits across stripes (including non-power-of-two coprime probe steps).
+            List<RetiringRegistry.Lease<String>> held = new ArrayList<>();
+            for (int i = 0; i < maxLeases; i++) {
+                RetiringRegistry.Lease<String> lease = owner.tryAcquire();
+                assertNotNull("bound " + maxLeases + " must grant permit " + i, lease);
+                held.add(lease);
+            }
+            assertNull("bound " + maxLeases + " must reject permit beyond maxLeases", owner.tryAcquire());
+            for (RetiringRegistry.Lease<String> lease : held) lease.close();
+
+            ExecutorService executor = Executors.newFixedThreadPool(8);
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> workers = new ArrayList<>();
+            try {
+                for (int w = 0; w < 8; w++) {
+                    workers.add(executor.submit(() -> {
+                        start.await();
+                        for (int n = 0; n < 400; n++) {
+                            RetiringRegistry.Lease<String> lease = owner.tryAcquire();
+                            if (lease != null) {
+                                assertNotNull(lease.snapshot().bind("render"));
+                                lease.close();
+                            }
+                        }
+                        return null;
+                    }));
+                }
+                List<RetiringRegistry.Retirement<String>> retired = new ArrayList<>();
+                start.countDown();
+                for (int i = 1; i <= 20; i++) {
+                    retired.add(owner.replace(registry("v" + maxLeases + "-" + i), releases::incrementAndGet));
+                }
+                for (Future<?> worker : workers) worker.get(10, TimeUnit.SECONDS);
+                retired.add(owner.close());
+                for (RetiringRegistry.Retirement<String> item : retired) {
+                    assertTrue(item.isDrained());
+                    assertTrue(item.tryRelease());
+                }
+                assertEquals(21, releases.get());
+            } finally {
+                executor.shutdownNow();
+            }
+        }
+    }
+
     private static Object field(Object target, String name) throws Exception {
         Field field = target.getClass().getDeclaredField(name);
         field.setAccessible(true);

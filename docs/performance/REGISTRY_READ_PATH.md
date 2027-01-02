@@ -7,11 +7,12 @@
 源码：`android-runtime/src/main/java/io/github/jichuo1/meguviz/android/runtime/core/RetiringRegistry.java`
 
 1. **双模式缓存行填充无锁读路径**（`MAX_STRIPES = 16`，消除跨核伪共享）：
-   - **单许可快路径（`maxLeases <= 16`）**：为每个并发许可分配一个缓存行填充的 `PermitStripe extends AtomicReference<Slot<?>>`。`tryAcquire()` 按线程 ID 哈希定位起始条带，执行 `permit.compareAndSet(null, slot)` + Dekker 读 `slot.retired`；若刚遇退役则立即归还并重读 `owner.current`。
-   - **分条计数路径（`maxLeases > 16`）**：将 `maxLeases` 均匀分摊到 16 个填充 `PermitStripe`（每条带 `AtomicIntegerFieldUpdater` 维护 `active`），每个 `Slot` 配备对应的 16 个填充 `SlotStripe`（最高位 `RETIRED_BIT = Integer.MIN_VALUE` 标志退役）。
-2. **单引用双职责与无锁 `Lease.close()`**：
+   - **单许可快路径（`maxLeases <= 16`）**：为每个并发许可分配一个缓存行填充的 `PermitStripe extends AtomicReference<Slot<?>>`。`tryAcquire()` 使用黄金比例混洗后的线程哈希 `threadHash()` 计算起始条带与互质步长 `probeStep()`（分散连续线程 ID 造成的聚集碰撞），执行 `permit.compareAndSet(null, slot)` + Dekker 读 `slot.retired`；若刚遇退役则立即归还并重读 `owner.current`。
+   - **分条计数路径（`maxLeases > 16`）**：将 `maxLeases` 均匀分摊到 16 个填充 `PermitStripe`（每条带 `AtomicIntegerFieldUpdater` 维护 `active`，同样采用 `threadHash()` + 互质 `probeStep()` 探查），每个 `Slot` 配备对应的 16 个填充 `SlotStripe`（最高位 `RETIRED_BIT = Integer.MIN_VALUE` 标志退役）。
+2. **单引用双职责、无锁 `Lease.close()` 与 R8 保护**：
    - `Lease` 持有 `volatile AdapterRegistry<T> snapshot`（非 `null` 表示未关闭，`null` 表示已关闭），`snapshot()` 仅做一次 `volatile` 读即返回。
    - `Lease.close()` 不再获取全局 `synchronized (state)` 锁：通过 `AtomicReferenceFieldUpdater` 执行 `SNAPSHOT.compareAndSet(this, current, null)` 幂等线性化关闭，清空 `slot`/`state`/`permit` 强引用，随后在单许可路径执行释放语义 `ownedPermit.lazySet(null)`（免去热路径额外 StoreLoad 栅栏），或在分条路径递减 `SlotStripe` 与 `PermitStripe`。
+   - `android-runtime/consumer-rules.pro` 为 `RetiringRegistry$Lease.snapshot`、`PermitStripe.active` 与 `SlotStripe.leases` 提供 `-keepclassmembers,allowshrinking` 规则（允许未引用裁剪、不混淆字段名），保证 R8 全量混淆模式下 `Atomic*FieldUpdater` 反射查找开箱可用。
 3. **写路径先校验后分配（Round 2）**：
    - `replace(replacement, releaseReplacement)` 与 `close()` 仍仅在写路径短暂持 `synchronized (state)` 同步快照表与容量上限，不阻塞活跃读线程；Round 2 将参数空校验、关闭态/重复快照/容量检查全部移至分配 `new Slot<>(...)` 之前，拒收时零无效 `SlotStripe[16]` 分配。
 

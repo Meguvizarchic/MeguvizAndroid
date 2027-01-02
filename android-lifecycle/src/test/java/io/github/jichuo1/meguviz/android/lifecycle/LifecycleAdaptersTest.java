@@ -138,4 +138,94 @@ public class LifecycleAdaptersTest {
             controller.pause().stop().destroy();
         }
     }
+
+    @Test @android.annotation.SuppressLint("ThreadConstraint")
+    public void plainActivityBindingSiblingIsolationAndDuplicateBindingRejection() throws Exception {
+        // 1. Plain android.app.Activity (non-LifecycleOwner): openActivityWindow + sibling isolation (API 27-28 & 29+).
+        ActivityController<Activity> primaryController = Robolectric.buildActivity(Activity.class).setup().visible();
+        Activity primary = primaryController.get();
+        WindowSession owned = LifecycleAdapters.openActivityWindow(primary, WindowSession.Permission.OWN_WINDOW);
+        WindowSession observed = LifecycleAdapters.openActivityWindow(primary, "custom-ns", WindowSession.Permission.OBSERVE);
+        try {
+            assertEquals(primary.getPackageName(), owned.resources().state().namespace());
+            assertEquals("custom-ns", observed.resources().state().namespace());
+            assertTrue("visible plain Activity session must start active", owned.lifecycle().isActive());
+            assertTrue(observed.lifecycle().isActive());
+
+            // Sibling plain Activity lifecycle events must never affect primary Activity's session (API 27-28 filter check).
+            ActivityController<Activity> siblingController = Robolectric.buildActivity(Activity.class).setup().visible();
+            siblingController.pause().stop().destroy();
+            assertFalse(owned.lifecycle().isClosed());
+            assertTrue(owned.lifecycle().isActive());
+
+            // Stop -> inactive, restart/start -> active, destroy -> synchronous close.
+            primaryController.pause().stop();
+            assertFalse(owned.lifecycle().isActive());
+            assertFalse(observed.lifecycle().isActive());
+            primaryController.restart().start().resume();
+            assertTrue(owned.lifecycle().isActive());
+            assertTrue(observed.lifecycle().isActive());
+
+            // Off-main openActivityWindow must be refused.
+            java.util.concurrent.atomic.AtomicReference<Throwable> offMain = new java.util.concurrent.atomic.AtomicReference<>();
+            Thread worker = new Thread(() -> {
+                try { LifecycleAdapters.openActivityWindow(primary, WindowSession.Permission.OBSERVE); }
+                catch (Throwable error) { offMain.set(error); }
+            });
+            worker.start(); worker.join(5000);
+            assertTrue(offMain.get() instanceof IllegalStateException);
+
+            primaryController.pause().stop().destroy();
+            assertTrue(owned.lifecycle().isClosed());
+            assertTrue(observed.lifecycle().isClosed());
+
+            // Already-destroyed plain Activity is refused by openActivityWindow and closed by bindActivityWindow.
+            IllegalStateException destroyedErr = assertThrows(IllegalStateException.class,
+                    () -> LifecycleAdapters.openActivityWindow(primary, WindowSession.Permission.OBSERVE));
+            assertTrue(destroyedErr.getMessage(), destroyedErr.getMessage().startsWith("Activity destroyed: "));
+
+            WindowSession lateSession = WindowSession.open(primary.getWindow(), primary, "late", WindowSession.Permission.OBSERVE);
+            io.github.jichuo1.meguviz.android.runtime.core.Registration closedReg =
+                    LifecycleAdapters.bindActivityWindow(primary, lateSession);
+            assertTrue(lateSession.lifecycle().isClosed());
+            assertTrue(closedReg.isClosed());
+        } finally {
+            owned.close();
+            observed.close();
+        }
+
+        // 2. Duplicate binding on the same WindowSession or ViewScope is rejected until previous Registration closes.
+        ActivityController<Activity> dupController = Robolectric.buildActivity(Activity.class).setup().visible();
+        Activity dupActivity = dupController.get();
+        FrameLayout root = new FrameLayout(dupActivity);
+        View child = new View(dupActivity);
+        root.addView(child);
+        dupActivity.setContentView(root);
+        WindowSession dupSession = WindowSession.open(dupActivity.getWindow(), dupActivity, "dup", WindowSession.Permission.OBSERVE);
+        try {
+            Owner owner1 = new Owner();
+            owner1.lifecycle.setCurrentState(Lifecycle.State.STARTED);
+            io.github.jichuo1.meguviz.android.runtime.core.Registration r1 = LifecycleAdapters.bindWindow(owner1, dupSession);
+            assertThrows(IllegalStateException.class, () -> LifecycleAdapters.bindWindow(owner1, dupSession));
+            assertThrows(IllegalStateException.class, () -> LifecycleAdapters.bindActivityWindow(dupActivity, dupSession));
+            r1.close();
+            // After closing previous binding, re-binding succeeds cleanly.
+            io.github.jichuo1.meguviz.android.runtime.core.Registration r2 = LifecycleAdapters.bindActivityWindow(dupActivity, dupSession);
+            assertFalse(r2.isClosed());
+
+            ViewScope viewScope = dupSession.scope(child);
+            Owner viewOwner = new Owner();
+            viewOwner.lifecycle.setCurrentState(Lifecycle.State.STARTED);
+            io.github.jichuo1.meguviz.android.runtime.core.Registration vr1 = LifecycleAdapters.bindViewOwner(viewOwner, viewScope);
+            assertThrows(IllegalStateException.class, () -> LifecycleAdapters.bindViewOwner(viewOwner, viewScope));
+            vr1.close();
+            io.github.jichuo1.meguviz.android.runtime.core.Registration vr2 = LifecycleAdapters.bindViewOwner(viewOwner, viewScope);
+            assertFalse(vr2.isClosed());
+            vr2.close();
+            r2.close();
+        } finally {
+            dupSession.close();
+            dupController.pause().stop().destroy();
+        }
+    }
 }

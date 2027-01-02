@@ -39,6 +39,10 @@ public final class BoundedMailbox implements AutoCloseable {
 
     /** Cap recycled unexposed handles to keep steady-state memory bounded. */
     private static final int MAX_FREE_POOL = 64;
+    /** Aligned with FrameScheduler and UiScheduler fixed 1ms platform tail reserve. */
+    private static final long DEADLINE_RESERVE_NANOS = 1_000_000L;
+    private static final int SHRINK_HIGH_WATERMARK = 256;
+    private static final int SHRINK_TARGET_CAPACITY = 64;
 
     /** Shared release for the no-cleanup shorthand overloads; never null, never observable. */
     private static final Runnable NOOP_RELEASE = () -> {};
@@ -46,10 +50,12 @@ public final class BoundedMailbox implements AutoCloseable {
     private final Object lock = new Object();
     private final Object identity = new Object();
     private final LifecycleScope scope;
+    private final LifecycleScope parentScope;
     private final OwnerDispatcher owner;
     private final Failures failures;
     private final int stateCapacity;
     private final int commandCapacity;
+    private final int maxFreePool;
     /** Drain order of state slots; a slot appears at most once, marked by Slot.queued. */
     private final SlotQueue stateQueue = new SlotQueue();
     /**
@@ -65,10 +71,11 @@ public final class BoundedMailbox implements AutoCloseable {
     /** True while a wakeup is posted (or about to be) and not yet consumed by a drain. */
     private boolean signalPending;
     private boolean paused;
-    private boolean closed;
+    private volatile boolean closed;
     private boolean ownerCleanupDone;
     private boolean draining;
     private Runnable closeListener;
+    private Runnable ownerCloseListener;
     private boolean commandTurn = true;
     private int pendingStates;
     private int pendingCommands;
@@ -77,6 +84,7 @@ public final class BoundedMailbox implements AutoCloseable {
     /** Intrusive singly-linked pool of recycled unexposed handles; guarded by lock and dropped on close. */
     private WorkHandle freeHead;
     private int freeCount;
+    private int drainBatchCapacity = 10;
     Runnable afterExtract;
     Runnable beforeFinish;
     /** Reused per-frame extraction batch; package-private for contract tests, mutated only under lock. */
@@ -90,11 +98,31 @@ public final class BoundedMailbox implements AutoCloseable {
      */
     public BoundedMailbox(LifecycleScope scope, FrameScheduler scheduler, ErrorSink sink,
                           int stateCapacity, int commandCapacity, int perFrameQuota) {
-        this.scope = Objects.requireNonNull(scope);
+        this(scope, null, scheduler, sink, stateCapacity, commandCapacity, perFrameQuota);
+    }
+
+    /**
+     * Opens a bounded mailbox owned by {@code scope} with optional {@code parentScope} admission
+     * gating (same {@link OwnerDispatcher}); once {@code parentScope.admissionClosed()} turns true,
+     * offers are rejected, wakeups stop, and extracted work terminates as {@link Outcome#STALE}.
+     */
+    public BoundedMailbox(LifecycleScope scope, LifecycleScope parentScope, FrameScheduler scheduler,
+                          ErrorSink sink, int stateCapacity, int commandCapacity, int perFrameQuota) {
+        this.scope = Objects.requireNonNull(scope, "scope");
         owner = scope.dispatcher(); owner.checkOwner();
+        if (parentScope != null && parentScope.dispatcher() != owner) {
+            throw new IllegalArgumentException("parentScope must use the same OwnerDispatcher as scope");
+        }
+        this.parentScope = parentScope;
+        Objects.requireNonNull(scheduler, "scheduler");
         failures = new Failures(sink);
-        if (stateCapacity <= 0 || commandCapacity <= 0) throw new IllegalArgumentException("Positive capacities required");
+        if (stateCapacity <= 0 || commandCapacity <= 0) {
+            throw new IllegalArgumentException("Positive capacities required, got stateCapacity="
+                    + stateCapacity + ", commandCapacity=" + commandCapacity);
+        }
         this.stateCapacity = stateCapacity; this.commandCapacity = commandCapacity;
+        long totalCapacity = (long) stateCapacity + (long) commandCapacity;
+        this.maxFreePool = (int) Math.min(MAX_FREE_POOL, totalCapacity);
         channel = scheduler.openChannel(identity, this::drain, perFrameQuota);
         Registration owned = null;
         try { owned = scope.own(new Registration(owner, this::close)); }
@@ -104,6 +132,10 @@ public final class BoundedMailbox implements AutoCloseable {
         }
         registration = owned;
         channel.onClose(() -> { if (!isClosed()) failClosed(new IllegalStateException("Frame channel closed")); });
+    }
+
+    private boolean admissionClosedByScopeOrParent() {
+        return scope.admissionClosed() || (parentScope != null && parentScope.admissionClosed());
     }
 
     /** Allocates a coalescing state slot bound to this mailbox. Owner thread only. */
@@ -194,9 +226,12 @@ public final class BoundedMailbox implements AutoCloseable {
      * sequentially as one command entry. Rejected offers do not invoke {@code release}.
      */
     public Submission offerBatch(WorkToken token, List<Runnable> callbacks, Runnable release) {
-        final Runnable[] copy = Objects.requireNonNull(callbacks).toArray(new Runnable[0]);
-        for (Runnable callback : copy) Objects.requireNonNull(callback);
+        final Runnable[] copy = Objects.requireNonNull(callbacks, "callbacks").toArray(new Runnable[0]);
+        for (int i = 0; i < copy.length; i++) {
+            if (copy[i] == null) throw new NullPointerException("callbacks[" + i + "]");
+        }
         if (copy.length == 0) throw new IllegalArgumentException("Empty batch: offer at least one state or command before submitting a batch.");
+        if (copy.length == 1) return offerCommand(token, copy[0], release);
         return offerCommand(token, () -> { for (Runnable callback : copy) callback.run(); }, release);
     }
     /** Batch offer without a caller-owned cleanup: same snapshot, order and token checks. */
@@ -229,8 +264,11 @@ public final class BoundedMailbox implements AutoCloseable {
     private Signal admittedDispatch;
 
     private Object offerInternal(Slot slot, WorkToken token, Runnable callback, Runnable release) {
-        Objects.requireNonNull(token); Objects.requireNonNull(callback); Objects.requireNonNull(release);
+        Objects.requireNonNull(token, "token");
+        Objects.requireNonNull(callback, "callback");
+        Objects.requireNonNull(release, "release");
         if (token.scope != scope) return UNSUPPORTED;
+        if (closed || admissionClosedByScopeOrParent()) return REJECTED_CLOSED;
         Admission admission;
         WorkHandle handle;
         WorkHandle replaced;
@@ -243,13 +281,16 @@ public final class BoundedMailbox implements AutoCloseable {
         if (handle == null) return rejection(admission);
         Throwable failure = release(replaced);
         if (failure != null) failClosed(failure);
-        post(dispatch);
+        else post(dispatch);
         return handle;
     }
 
     private Admission tryOfferInternal(Slot slot, WorkToken token, Runnable callback, Runnable release) {
-        Objects.requireNonNull(token); Objects.requireNonNull(callback); Objects.requireNonNull(release);
+        Objects.requireNonNull(token, "token");
+        Objects.requireNonNull(callback, "callback");
+        Objects.requireNonNull(release, "release");
         if (token.scope != scope) return Admission.UNSUPPORTED;
+        if (closed || admissionClosedByScopeOrParent()) return Admission.REJECTED_CLOSED;
         Admission admission;
         WorkHandle replaced;
         Signal dispatch;
@@ -261,7 +302,7 @@ public final class BoundedMailbox implements AutoCloseable {
         if (admission != Admission.ACCEPTED && admission != Admission.REPLACED) return admission;
         Throwable failure = release(replaced);
         if (failure != null) failClosed(failure);
-        post(dispatch);
+        else post(dispatch);
         return admission;
     }
 
@@ -288,7 +329,7 @@ public final class BoundedMailbox implements AutoCloseable {
     private void recycleLocked(WorkHandle item) {
         if ((item.flags & (FLAG_POOLABLE | FLAG_IN_BATCH)) != FLAG_POOLABLE
                 || closed
-                || freeCount >= MAX_FREE_POOL
+                || freeCount >= maxFreePool
                 || item.outcome == OUTCOME_PENDING
                 || item.outcome == OUTCOME_RUNNING) {
             return;
@@ -311,7 +352,7 @@ public final class BoundedMailbox implements AutoCloseable {
      * rejection it leaves them null and changes nothing.
      */
     private Admission admitLocked(Slot slot, WorkToken token, Runnable callback, Runnable release, boolean unexposed) {
-        if (closed || scope.admissionClosed()) return Admission.REJECTED_CLOSED;
+        if (closed || admissionClosedByScopeOrParent()) return Admission.REJECTED_CLOSED;
         WorkHandle previous = slot == null ? null : slot.latest;
         if (slot == null ? pendingCommands >= commandCapacity : previous == null && pendingStates >= stateCapacity)
             return Admission.REJECTED_CAPACITY;
@@ -397,7 +438,7 @@ public final class BoundedMailbox implements AutoCloseable {
             this.mailbox = mailbox;
             slots = new Slot[capacity]; states = new boolean[capacity]; tokens = new WorkToken[capacity];
             callbacks = new Runnable[capacity]; releases = new Runnable[capacity];
-            admissions = new Admission[capacity]; handles = new WorkHandle[capacity];
+            admissions = new Admission[capacity];
         }
 
         /** Stages {@code offerState(slot, token, callback)}. */
@@ -409,7 +450,9 @@ public final class BoundedMailbox implements AutoCloseable {
         public Offers state(Slot slot, WorkToken token, Runnable callback, Runnable release) {
             // offerState answers a null or foreign slot with UNSUPPORTED before looking at the rest.
             if (slot != null && slot.mailboxIdentity == mailbox.identity) {
-                Objects.requireNonNull(token); Objects.requireNonNull(callback); Objects.requireNonNull(release);
+                Objects.requireNonNull(token, "token");
+                Objects.requireNonNull(callback, "callback");
+                Objects.requireNonNull(release, "release");
             }
             stage(true, slot, token, callback, release);
             return this;
@@ -422,7 +465,9 @@ public final class BoundedMailbox implements AutoCloseable {
 
         /** Stages {@code offerCommand(token, callback, release)}. */
         public Offers command(WorkToken token, Runnable callback, Runnable release) {
-            Objects.requireNonNull(token); Objects.requireNonNull(callback); Objects.requireNonNull(release);
+            Objects.requireNonNull(token, "token");
+            Objects.requireNonNull(callback, "callback");
+            Objects.requireNonNull(release, "release");
             stage(false, null, token, callback, release);
             return this;
         }
@@ -458,6 +503,14 @@ public final class BoundedMailbox implements AutoCloseable {
             if (submitted) throw new IllegalStateException("Batch already submitted");
             submitted = true;
             inSubmit = true;
+            if (!unexposed) {
+                if (handles == null || handles.length < slots.length) {
+                    handles = new WorkHandle[slots.length];
+                }
+            } else if (handles != null) {
+                Arrays.fill(handles, 0, Math.min(size, handles.length), null);
+                handles = null;
+            }
             int accepted;
             try { accepted = mailbox.admitAll(this, unexposed); }
             finally {
@@ -473,7 +526,12 @@ public final class BoundedMailbox implements AutoCloseable {
         public Admission admission(int index) { return result(index, admissions)[index]; }
 
         /** Handle of the offer at {@code index}, or null when not admitted or submitted without handles. */
-        public WorkHandle handle(int index) { return result(index, handles)[index]; }
+        public WorkHandle handle(int index) {
+            checkProducer();
+            if (!submitted) throw new IllegalStateException("Batch not submitted");
+            if (index < 0 || index >= size) throw new IndexOutOfBoundsException("Index " + index + " out of bounds for length " + size);
+            return handles == null ? null : handles[index];
+        }
 
         private <T> T[] result(int index, T[] values) {
             checkProducer();
@@ -493,11 +551,22 @@ public final class BoundedMailbox implements AutoCloseable {
         }
 
         private void reset(boolean clearPayloads) {
-            if (clearPayloads) {
-                Arrays.fill(slots, 0, size, null); Arrays.fill(tokens, 0, size, null);
-                Arrays.fill(callbacks, 0, size, null); Arrays.fill(releases, 0, size, null);
+            if (slots.length > SHRINK_HIGH_WATERMARK) {
+                slots = new Slot[SHRINK_TARGET_CAPACITY];
+                states = new boolean[SHRINK_TARGET_CAPACITY];
+                tokens = new WorkToken[SHRINK_TARGET_CAPACITY];
+                callbacks = new Runnable[SHRINK_TARGET_CAPACITY];
+                releases = new Runnable[SHRINK_TARGET_CAPACITY];
+                admissions = new Admission[SHRINK_TARGET_CAPACITY];
+                handles = null;
+            } else {
+                if (clearPayloads) {
+                    Arrays.fill(slots, 0, size, null); Arrays.fill(tokens, 0, size, null);
+                    Arrays.fill(callbacks, 0, size, null); Arrays.fill(releases, 0, size, null);
+                }
+                Arrays.fill(admissions, 0, size, null);
+                if (handles != null) Arrays.fill(handles, 0, size, null);
             }
-            Arrays.fill(admissions, 0, size, null); Arrays.fill(handles, 0, size, null);
             size = 0; submitted = false;
         }
 
@@ -511,7 +580,7 @@ public final class BoundedMailbox implements AutoCloseable {
             Runnable[] nextCallbacks = Arrays.copyOf(callbacks, capacity);
             Runnable[] nextReleases = Arrays.copyOf(releases, capacity);
             Admission[] nextAdmissions = Arrays.copyOf(admissions, capacity);
-            WorkHandle[] nextHandles = Arrays.copyOf(handles, capacity);
+            WorkHandle[] nextHandles = handles == null ? null : Arrays.copyOf(handles, capacity);
             slots = nextSlots; states = nextStates; tokens = nextTokens;
             callbacks = nextCallbacks; releases = nextReleases;
             admissions = nextAdmissions; handles = nextHandles;
@@ -572,14 +641,14 @@ public final class BoundedMailbox implements AutoCloseable {
             deferred = null;
             Throwable failure = release(replaced);
             if (failure != null) failClosed(failure);
-            post(dispatch);
+            else post(dispatch);
         }
         return accepted;
     }
 
     private boolean hasWorkLocked() { return !stateQueue.isEmpty() || !commands.isEmpty(); }
     private Signal requestSignalLocked() {
-        if (signalPending || paused || closed || !hasWorkLocked()) return null;
+        if (signalPending || paused || closed || admissionClosedByScopeOrParent() || !hasWorkLocked()) return null;
         signalPending = true;
         if (signal == null) signal = new Signal();
         return signal;
@@ -600,7 +669,9 @@ public final class BoundedMailbox implements AutoCloseable {
     private final class Signal implements Runnable {
         @Override public void run() {
             owner.checkOwner();
-            synchronized (lock) { if (closed || paused || !signalPending) return; }
+            synchronized (lock) {
+                if (closed || paused || !signalPending || admissionClosedByScopeOrParent()) return;
+            }
             try { channel.requestFrame(); }
             catch (Throwable failure) { failClosed(failure); }
         }
@@ -619,6 +690,7 @@ public final class BoundedMailbox implements AutoCloseable {
         List<WorkHandle> batch = reusing ? drainBatch : new ArrayList<>(quota);
         draining = true;
         int drained = 0;
+        int executedCount = 0;
         boolean batchCleared = false;
         try {
             synchronized (lock) {
@@ -627,7 +699,8 @@ public final class BoundedMailbox implements AutoCloseable {
                     if (nestedBatches == null) nestedBatches = new ArrayList<>(2);
                     nestedBatches.add(batch);
                 }
-                if (closed || paused) {
+                if (closed || paused || admissionClosedByScopeOrParent()) {
+                    if (admissionClosedByScopeOrParent()) signalPending = false;
                     if (!reusing && nestedBatches != null) nestedBatches.remove(batch);
                     batchCleared = true;
                     return 0;
@@ -652,17 +725,38 @@ public final class BoundedMailbox implements AutoCloseable {
                     batch.add(item);
                 }
                 drained = batch.size();
+                if (reusing && drained > drainBatchCapacity) drainBatchCapacity = drained;
             }
             try {
                 if (afterExtract != null) afterExtract.run();
-                for (int i = 0; i < drained; i++) execute(batch.get(i));
+                boolean deadlineActive = tick != null && tick.hasDeadline();
+                boolean ranCommand = false;
+                for (int i = 0; i < drained; i++) {
+                    WorkHandle item = batch.get(i);
+                    if (closed) break;
+                    if (i > 0 && deadlineActive) {
+                        // Guarantee states never starve commands: allow at least one pending command
+                        // to advance even after the frame budget expires.
+                        boolean allowFirstCommand = !ranCommand && (item.flags & FLAG_STATE) == 0;
+                        if (!allowFirstCommand
+                                && tick.workBudgetNanosOr(System.nanoTime(), DEADLINE_RESERVE_NANOS, 1L) == 0L) {
+                            synchronized (lock) {
+                                requeueRemainingLocked(batch, i, drained);
+                            }
+                            break;
+                        }
+                    }
+                    if ((item.flags & FLAG_STATE) == 0) ranCommand = true;
+                    executedCount++;
+                    execute(item);
+                }
             } finally {
                 if (beforeFinish != null) beforeFinish.run();
                 boolean again;
                 synchronized (lock) {
                     finishBatchLocked(batch, reusing);
                     batchCleared = true;
-                    again = !closed && !paused && hasWorkLocked();
+                    again = !closed && !paused && !admissionClosedByScopeOrParent() && hasWorkLocked();
                     if (!again) signalPending = false;
                 }
                 if (again) {
@@ -678,7 +772,29 @@ public final class BoundedMailbox implements AutoCloseable {
                 }
             }
         }
-        return drained;
+        return executedCount;
+    }
+
+    /** Re-queues unexecuted extracted items at the head of their respective queues under {@link #lock}. */
+    private void requeueRemainingLocked(List<WorkHandle> batch, int start, int end) {
+        if (closed) return;
+        for (int j = end - 1; j >= start; j--) {
+            WorkHandle item = batch.get(j);
+            if (item.outcome != OUTCOME_PENDING) continue;
+            if ((item.flags & FLAG_EXTRACTED) != 0) {
+                item.flags &= ~FLAG_EXTRACTED;
+                extractedCount--;
+            }
+            if ((item.flags & FLAG_STATE) == 0) {
+                if (!paused) commands.addFirst(item);
+            } else {
+                Slot slot = (Slot) item.slotOrPrev;
+                if (slot != null && slot.latest == item && !slot.queued) {
+                    stateQueue.addFirst(slot);
+                    slot.queued = true;
+                }
+            }
+        }
     }
 
     /** Clears batch references and recycles terminal poolable handles strictly under {@link #lock}. */
@@ -691,7 +807,15 @@ public final class BoundedMailbox implements AutoCloseable {
             }
         }
         batch.clear();
-        if (!reusing && nestedBatches != null) nestedBatches.remove(batch);
+        if (reusing) {
+            if (drainBatchCapacity > SHRINK_HIGH_WATERMARK && !hasWorkLocked()) {
+                drainBatch.trimToSize();
+                drainBatch.ensureCapacity(SHRINK_TARGET_CAPACITY);
+                drainBatchCapacity = SHRINK_TARGET_CAPACITY;
+            }
+        } else if (nestedBatches != null) {
+            nestedBatches.remove(batch);
+        }
     }
 
     private void execute(WorkHandle item) {
@@ -701,8 +825,10 @@ public final class BoundedMailbox implements AutoCloseable {
         synchronized (lock) {
             if (item.outcome != OUTCOME_PENDING) return;
             if (closed) terminated = terminateLocked(item, OUTCOME_CLOSED, null, true);
-            else if (!scope.isCurrentUnchecked(item.token)) terminated = terminateLocked(item, OUTCOME_STALE, null, true);
-            else if (paused && (item.flags & FLAG_STATE) != 0) {
+            else if (!scope.isCurrentUnchecked(item.token)
+                    || (parentScope != null && parentScope.admissionClosed())) {
+                terminated = terminateLocked(item, OUTCOME_STALE, null, true);
+            } else if (paused && (item.flags & FLAG_STATE) != 0) {
                 if ((item.flags & FLAG_EXTRACTED) != 0) {
                     item.flags &= ~FLAG_EXTRACTED;
                     extractedCount--;
@@ -823,12 +949,15 @@ public final class BoundedMailbox implements AutoCloseable {
                 needsIdleWake = true;
             }
         }
-        if (terminated != null) {
-            Throwable failure = release(terminated);
-            if (failure != null) failClosed(failure);
+        Throwable failure = terminated != null ? release(terminated) : null;
+        if (failure != null) {
+            failClosed(failure);
+        } else if (needsIdleWake) {
+            cancelIdleWake();
+        } else if (cancelFrame) {
+            try { channel.cancelPending(); }
+            catch (Throwable error) { failClosed(error); }
         }
-        if (needsIdleWake) cancelIdleWake();
-        else if (cancelFrame) channel.cancelPending();
         return Cancellation.CANCELLED;
     }
 
@@ -854,7 +983,10 @@ public final class BoundedMailbox implements AutoCloseable {
                 synchronized (lock) { idle = !signalPending && !hasWorkLocked() && extractedCount == 0; }
             }
         }
-        if (idle) channel.cancelPending();
+        if (idle) {
+            try { channel.cancelPending(); }
+            catch (Throwable failure) { failClosed(failure); }
+        }
     }
 
     /**
@@ -931,7 +1063,7 @@ public final class BoundedMailbox implements AutoCloseable {
     /** Returns the current number of queued commands. Thread-safe; callable from any thread. */
     public int pendingCommandCount() { synchronized (lock) { return pendingCommands; } }
     /** Returns {@code true} once this mailbox has closed or faulted. Thread-safe; callable from any thread. */
-    public boolean isClosed() { synchronized (lock) { return closed; } }
+    public boolean isClosed() { return closed; }
     public Throwable lastFailure() { return failures.last(); }
     /** Registers a single owner-thread close listener invoked during owner-thread cleanup. */
     public void onClose(Runnable listener) {
@@ -939,7 +1071,16 @@ public final class BoundedMailbox implements AutoCloseable {
         synchronized (lock) {
             if (closed) throw new IllegalStateException("Mailbox closed: it was closed directly, or together with its scope or frame channel, and a closed mailbox cannot be reopened. Create a new mailbox from the live scope instead of keeping this reference.");
             if (closeListener != null) throw new IllegalStateException("Mailbox already has a close owner");
-            closeListener = Objects.requireNonNull(listener);
+            closeListener = Objects.requireNonNull(listener, "listener");
+        }
+    }
+    /** Registers a single owner-level teardown listener independent of the public {@link #onClose(Runnable)} slot. */
+    public void setOwnerCloseListener(Runnable listener) {
+        owner.checkOwner();
+        synchronized (lock) {
+            if (closed) throw new IllegalStateException("Mailbox closed: it was closed directly, or together with its scope or frame channel, and a closed mailbox cannot be reopened. Create a new mailbox from the live scope instead of keeping this reference.");
+            if (ownerCloseListener != null) throw new IllegalStateException("Mailbox already has an owner close listener");
+            ownerCloseListener = Objects.requireNonNull(listener, "listener");
         }
     }
 
@@ -1054,12 +1195,14 @@ public final class BoundedMailbox implements AutoCloseable {
 
     @Override public void close() { owner.checkOwner(); terminateAll(OUTCOME_CLOSED, null); }
 
-    /** Owner-thread release of the frame channel, lifecycle registration and close listener. */
+    /** Owner-thread release of the frame channel, lifecycle registration and close listeners. */
     private Throwable ownerCleanup() {
         boolean clean;
+        Runnable ownerListener;
         Runnable listener;
         synchronized (lock) {
             clean = !ownerCleanupDone; ownerCleanupDone = true;
+            ownerListener = ownerCloseListener; ownerCloseListener = null;
             listener = closeListener; closeListener = null;
         }
         if (!clean) return null;
@@ -1068,6 +1211,8 @@ public final class BoundedMailbox implements AutoCloseable {
         if (registration != null) {
             try { scope.release(registration); } catch (Throwable failure) { cleanup = Failures.combine(cleanup, failure); }
         }
+        try { if (ownerListener != null) ownerListener.run(); }
+        catch (Throwable failure) { cleanup = Failures.combine(cleanup, failure); }
         try { if (listener != null) listener.run(); }
         catch (Throwable failure) { cleanup = Failures.combine(cleanup, failure); }
         return cleanup;
@@ -1164,6 +1309,13 @@ public final class BoundedMailbox implements AutoCloseable {
         boolean isEmpty() { return head == null; }
         WorkHandle peekLast() { return tail; }
 
+        void addFirst(WorkHandle node) {
+            node.slotOrPrev = null;
+            node.nextLink = head;
+            if (head == null) tail = node; else head.slotOrPrev = node;
+            head = node;
+        }
+
         void addLast(WorkHandle node) {
             node.slotOrPrev = tail;
             node.nextLink = null;
@@ -1200,6 +1352,13 @@ public final class BoundedMailbox implements AutoCloseable {
         Slot tail;
 
         boolean isEmpty() { return head == null; }
+
+        void addFirst(Slot node) {
+            node.previousLink = null;
+            node.nextLink = head;
+            if (head == null) tail = node; else head.previousLink = node;
+            head = node;
+        }
 
         void addLast(Slot node) {
             node.previousLink = tail;

@@ -23,7 +23,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import io.github.jichuo1.meguviz.android.runtime.core.FrameDriver;
 import io.github.jichuo1.meguviz.android.runtime.core.FrameScheduler;
-import io.github.jichuo1.meguviz.android.runtime.core.FrameTick;
 import io.github.jichuo1.meguviz.android.runtime.platform.BudgetFrameDriver;
 import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher;
 import org.json.JSONArray;

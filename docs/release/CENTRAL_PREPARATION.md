@@ -9,7 +9,8 @@
 - **不可变版本约束**：`1.0.0`、`1.1.0` 与 `1.2.0` 均已发布至 Maven Central，已发布的版本号不可覆盖。当前仓库已将候选版本提升至 **`1.2.3`**（准备发布候选时可直接配合 `-Pmeguviz.releaseVersion=1.2.3` 或更新的不可变非 SNAPSHOT 版本）。
 - **编译、元数据与传递依赖声明**：
   - `android-runtime` 使用 `compileSdkMinor = 2` 编译 API 37.2 的 `MemoryBudgetApi37` 内部实现，并以运行时完整版本检查隔离；其 AAR 元数据（`aarMetadata.minCompileSdk`）保持为 `37`，消费方无需升级至 `37.2`。
-  - 当前 `1.2.3`（`main`）使用 Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0` 编译（Java 字节码目标维持 Java 17）；因 AGP 9 内置 Kotlin，四模块候选 POM 均声明传递依赖 `org.jetbrains.kotlin:kotlin-stdlib:2.5.0`，`android-window` 携带 Kotlin `2.5.0` 元数据。
+  - 当前 `1.2.3`（`main`）使用 Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0` 编译（Java 字节码目标维持 Java 17）；根 `gradle.properties` 设置 `kotlin.stdlib.default.dependency=false`，三个纯 Java 模块（`android-runtime`、`android-resources-loader`、`android-lifecycle`）的 POM 不再直接声明 `kotlin-stdlib`（其中 `android-runtime` 与 `android-resources-loader` 传递闭包亦零 `kotlin-stdlib`），仅包含 Kotlin 扩展源码的 `android-window` 显式声明 `org.jetbrains.kotlin:kotlin-stdlib:2.5.0` 并携带 Kotlin `2.5.0` 元数据。
+  - 四个模块均在 AAR 内置 `consumer-rules.pro`：保护 `RetiringRegistry` 的 `Atomic*FieldUpdater` 字段名，防止 R8 内联或垂直合并 API 29/30/33/37.2 隔离类，并对 API 37.0 消费方屏蔽 `android.app.MemoryBudgetManager*` 告警。
   - POM `url` 与 `scm` 已统一指向 `https://github.com/Meguvizarchic/MeguvizAndroid`，许可证声明完整包含 `AGPLNC-3.0-Strict` 与可选 `Apache 2.0-NC`。
 - **凭据安全**：签名密钥与口令须通过安全的本机 Gradle/GPG 环境提供，禁止写入仓库文件、命令行日志或验证回执。
 

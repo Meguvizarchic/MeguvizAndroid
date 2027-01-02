@@ -20,8 +20,8 @@ public final class Registration implements AutoCloseable {
     Registration nextLink;
 
     public Registration(OwnerDispatcher owner, Runnable release) {
-        this.owner = Objects.requireNonNull(owner);
-        this.release = Objects.requireNonNull(release);
+        this.owner = Objects.requireNonNull(owner, "owner");
+        this.release = Objects.requireNonNull(release, "release");
         owner.checkOwner();
     }
 
@@ -31,7 +31,7 @@ public final class Registration implements AutoCloseable {
         owner.checkOwner();
         if (release == null) throw new IllegalStateException("Registration closed: it was already released, so it cannot be handed to an owner. Register again to get a new one.");
         if (ownerRelease != null) throw new IllegalStateException("Registration already has an owner");
-        ownerRelease = Objects.requireNonNull(scope);
+        ownerRelease = Objects.requireNonNull(scope, "scope");
     }
 
     void detachFromOwner() {

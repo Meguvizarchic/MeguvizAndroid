@@ -10,7 +10,6 @@ package io.github.jichuo1.meguviz.samples;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.view.View;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import io.github.jichuo1.meguviz.android.runtime.core.BindingLease;

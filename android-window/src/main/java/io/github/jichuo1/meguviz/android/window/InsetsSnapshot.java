@@ -20,7 +20,8 @@ import java.util.Objects;
 public final class InsetsSnapshot {
     public static final int SUPPORTED_TYPES = WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime()
             | WindowInsetsCompat.Type.systemGestures() | WindowInsetsCompat.Type.mandatorySystemGestures()
-            | WindowInsetsCompat.Type.tappableElement() | WindowInsetsCompat.Type.displayCutout();
+            | WindowInsetsCompat.Type.tappableElement() | WindowInsetsCompat.Type.displayCutout()
+            | WindowInsetsCompat.Type.systemOverlays();
     private static final int[] TYPES = {WindowInsetsCompat.Type.statusBars(), WindowInsetsCompat.Type.navigationBars(),
             WindowInsetsCompat.Type.captionBar(), WindowInsetsCompat.Type.ime(), WindowInsetsCompat.Type.systemGestures(),
             WindowInsetsCompat.Type.mandatorySystemGestures(), WindowInsetsCompat.Type.tappableElement(),
@@ -80,7 +81,12 @@ public final class InsetsSnapshot {
      * @throws IllegalArgumentException if {@code typeMask} is zero or contains bits outside {@link #SUPPORTED_TYPES}.
      */
     @NonNull public InsetsValue combined(int typeMask) {
-        if (typeMask == 0 || (typeMask & ~SUPPORTED_TYPES) != 0) throw new IllegalArgumentException("Unsupported inset types");
+        if (typeMask == 0 || (typeMask & ~SUPPORTED_TYPES) != 0) {
+            throw new IllegalArgumentException(
+                    "Unsupported inset types: typeMask=0x" + Integer.toHexString(typeMask)
+                            + " must be non-zero and contain only bits in InsetsSnapshot.SUPPORTED_TYPES (0x"
+                            + Integer.toHexString(SUPPORTED_TYPES) + ").");
+        }
         int left = 0, top = 0, right = 0, bottom = 0;
         long[] values = packed;
         for (int index = 0; index < TYPES.length; index++) {

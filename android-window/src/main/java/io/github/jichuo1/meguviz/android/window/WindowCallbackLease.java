@@ -9,6 +9,7 @@
 package io.github.jichuo1.meguviz.android.window;
 
 import android.view.Window;
+import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import io.github.jichuo1.meguviz.android.runtime.core.Registration;
 import java.lang.ref.WeakReference;
@@ -35,15 +36,22 @@ public final class WindowCallbackLease implements AutoCloseable {
      * @throws IllegalStateException if the window has no callback or its callback changed during
      *     {@code wrapper.apply(previous)}.
      */
-    @NonNull public static WindowCallbackLease install(@NonNull WindowSession session, @NonNull UnaryOperator<Window.Callback> wrapper) {
+    @MainThread @NonNull
+    public static WindowCallbackLease install(@NonNull WindowSession session, @NonNull UnaryOperator<Window.Callback> wrapper) {
         Objects.requireNonNull(session, "session").requirePermission(WindowSession.Permission.OWN_WINDOW);
         Objects.requireNonNull(wrapper, "wrapper");
         Window window = session.window();
         Window.Callback previous = window.getCallback();
-        if (previous == null) throw new IllegalStateException("Window has no callback");
-        Window.Callback installed = Objects.requireNonNull(wrapper.apply(previous));
+        if (previous == null) {
+            throw new IllegalStateException(
+                    "Window has no callback: Window.getCallback() returned null, so WindowCallbackLease.install() cannot wrap it. Install the lease after the Window has a host callback.");
+        }
+        Window.Callback installed = Objects.requireNonNull(wrapper.apply(previous), "wrapper.apply(previous)");
         session.checkOpen();
-        if (window.getCallback() != previous) throw new IllegalStateException("Callback changed during wrapper creation");
+        if (window.getCallback() != previous) {
+            throw new IllegalStateException(
+                    "Callback changed during wrapper creation: another caller replaced Window.getCallback() while wrapper.apply(previous) was running. Avoid mutating Window.setCallback() inside the wrapper factory.");
+        }
         if (installed == previous) {
             Registration noop = new Registration(session.dispatcher(), () -> { });
             session.own(noop);
@@ -60,8 +68,11 @@ public final class WindowCallbackLease implements AutoCloseable {
         try { session.own(registration); }
         catch (Throwable failure) {
             try { release(window, node); }
-            catch (Throwable cleanup) { if (cleanup != failure) failure.addSuppressed(cleanup); }
-            throw failure;
+            catch (Throwable cleanup) { failure = Cleanup.combine(failure, cleanup); }
+            Cleanup.rethrowFatal(failure);
+            if (failure instanceof Error) throw (Error) failure;
+            if (failure instanceof RuntimeException) throw (RuntimeException) failure;
+            throw new IllegalStateException("Window callback lease registration failed", failure);
         }
         return new WindowCallbackLease(registration);
     }
@@ -163,7 +174,7 @@ public final class WindowCallbackLease implements AutoCloseable {
         node.clear();
     }
 
-    @Override public void close() { registration.close(); }
+    @MainThread @Override public void close() { registration.close(); }
 
     private static final class Node {
         WeakReference<Window.Callback> installed;

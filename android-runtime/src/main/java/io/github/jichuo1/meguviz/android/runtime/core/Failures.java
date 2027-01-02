@@ -14,7 +14,7 @@ final class Failures {
     private volatile ErrorSink sink;
     private volatile Throwable last;
 
-    Failures(ErrorSink sink) { this.sink = Objects.requireNonNull(sink); }
+    Failures(ErrorSink sink) { this.sink = Objects.requireNonNull(sink, "sink"); }
 
     void report(Throwable failure) {
         reportTo(sink, failure);

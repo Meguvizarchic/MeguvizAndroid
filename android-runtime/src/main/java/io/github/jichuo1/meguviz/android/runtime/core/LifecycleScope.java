@@ -42,7 +42,7 @@ public final class LifecycleScope implements AutoCloseable {
     private boolean closed;
 
     public LifecycleScope(OwnerDispatcher owner, ErrorSink sink) {
-        this.owner = Objects.requireNonNull(owner);
+        this.owner = Objects.requireNonNull(owner, "owner");
         failures = new Failures(sink);
         attach = new EpochDomain(owner);
         binding = new EpochDomain(owner);
@@ -63,12 +63,26 @@ public final class LifecycleScope implements AutoCloseable {
         if (closed) return State.CLOSED;
         return isActiveUnchecked() ? State.ACTIVE : touched ? State.SUSPENDED : State.CREATED;
     }
+    private boolean isClosingOrClosed() {
+        return admissionClosed.get() || closed;
+    }
     private void requireOpen() {
         owner.checkOwner();
-        if (admissionClosed.get() || closed) throw new IllegalStateException("Scope is closing or closed: no new leases or registrations are admitted once close has been requested. Create a new LifecycleScope for the next owner instance.");
+        if (isClosingOrClosed()) throw new IllegalStateException("Scope is closing or closed: no new leases or registrations are admitted once close has been requested. Create a new LifecycleScope for the next owner instance.");
     }
     public void setAttached(boolean value) {
-        requireOpen(); touched = true;
+        requireOpen();
+        applyAttached(value);
+    }
+    /** Updates attached state on the owner thread, returning {@code false} instead of throwing once closing or closed. */
+    public boolean trySetAttached(boolean value) {
+        owner.checkOwner();
+        if (isClosingOrClosed()) return false;
+        applyAttached(value);
+        return true;
+    }
+    private void applyAttached(boolean value) {
+        touched = true;
         if (attached == value) return;
         boolean wasActive = isActiveUnchecked();
         attached = value;
@@ -77,7 +91,18 @@ public final class LifecycleScope implements AutoCloseable {
         if (wasActive != nowActive) notifyActiveChanged(nowActive);
     }
     public void setStarted(boolean value) {
-        requireOpen(); touched = true;
+        requireOpen();
+        applyStarted(value);
+    }
+    /** Updates started state on the owner thread, returning {@code false} instead of throwing once closing or closed. */
+    public boolean trySetStarted(boolean value) {
+        owner.checkOwner();
+        if (isClosingOrClosed()) return false;
+        applyStarted(value);
+        return true;
+    }
+    private void applyStarted(boolean value) {
+        touched = true;
         if (started == value) return;
         boolean wasActive = isActiveUnchecked();
         started = value;
@@ -85,7 +110,18 @@ public final class LifecycleScope implements AutoCloseable {
         if (wasActive != nowActive) notifyActiveChanged(nowActive);
     }
     public void setVisible(boolean value) {
-        requireOpen(); touched = true;
+        requireOpen();
+        applyVisible(value);
+    }
+    /** Updates visible state on the owner thread, returning {@code false} instead of throwing once closing or closed. */
+    public boolean trySetVisible(boolean value) {
+        owner.checkOwner();
+        if (isClosingOrClosed()) return false;
+        applyVisible(value);
+        return true;
+    }
+    private void applyVisible(boolean value) {
+        touched = true;
         if (visible == value) return;
         boolean wasActive = isActiveUnchecked();
         visible = value;
@@ -102,7 +138,7 @@ public final class LifecycleScope implements AutoCloseable {
      */
     public BindingLease lease(int dependencies, EpochDomain... extraDomains) {
         requireOpen();
-        if ((dependencies & ~ALL) != 0) throw new IllegalArgumentException("Unknown dependencies");
+        if ((dependencies & ~ALL) != 0) throw new IllegalArgumentException("Unknown dependencies: " + dependencies);
         return new BindingLease(this, dependencies, extraDomains);
     }
     EpochDomain.Stamp attachStamp() { return attach.stampUnchecked(); }
@@ -135,7 +171,7 @@ public final class LifecycleScope implements AutoCloseable {
      * the failure to {@link ErrorSink}, and returns {@link CommitResult#FAILED}.
      */
     public CommitResult commit(WorkToken token, Runnable callback) {
-        owner.checkOwner(); Objects.requireNonNull(callback);
+        owner.checkOwner(); Objects.requireNonNull(callback, "callback");
         if (!isCurrentUnchecked(token)) return CommitResult.STALE;
         if (!isActiveUnchecked()) return CommitResult.INACTIVE;
         ErrorSink sink = failures.sink();
@@ -151,7 +187,7 @@ public final class LifecycleScope implements AutoCloseable {
 
     /** Takes ownership of {@code registration} on the owner thread; automatically closed during {@link #close()}. */
     public Registration own(Registration registration) {
-        requireOpen(); Objects.requireNonNull(registration);
+        requireOpen(); Objects.requireNonNull(registration, "registration");
         registration.ownedBy(this);
         registration.previousLink = registrationsTail;
         registration.nextLink = null;
@@ -175,7 +211,7 @@ public final class LifecycleScope implements AutoCloseable {
     /** Detaches {@code registration} from this scope (if owned) and closes it on the owner thread. */
     public void release(Registration registration) {
         owner.checkOwner();
-        Objects.requireNonNull(registration);
+        Objects.requireNonNull(registration, "registration");
         if (registration.isOwnedBy(this)) unlink(registration);
         registration.close();
     }
@@ -189,7 +225,7 @@ public final class LifecycleScope implements AutoCloseable {
      */
     public Registration observeActive(Consumer<Boolean> observer) {
         requireOpen();
-        Objects.requireNonNull(observer);
+        Objects.requireNonNull(observer, "observer");
         ActiveObserver entry = new ActiveObserver(observer);
         ActiveObserver[] current = activeObservers;
         ActiveObserver[] next = new ActiveObserver[current.length + 1];
@@ -247,7 +283,7 @@ public final class LifecycleScope implements AutoCloseable {
     public void onClose(Runnable listener) {
         requireOpen();
         if (closeListener != null) throw new IllegalStateException("Scope already has a close owner");
-        closeListener = Objects.requireNonNull(listener);
+        closeListener = Objects.requireNonNull(listener, "listener");
     }
 
     public int registrationCount() { owner.checkOwner(); return registrationCount; }

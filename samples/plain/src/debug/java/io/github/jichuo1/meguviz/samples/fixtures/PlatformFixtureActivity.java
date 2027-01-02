@@ -15,7 +15,6 @@ import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentActivity;
 import io.github.jichuo1.meguviz.android.lifecycle.LifecycleAdapters;
 import io.github.jichuo1.meguviz.android.runtime.core.FrameScheduler;
-import io.github.jichuo1.meguviz.android.runtime.core.LifecycleScope;
 import io.github.jichuo1.meguviz.android.runtime.platform.ChoreographerDriver;
 import io.github.jichuo1.meguviz.android.runtime.platform.MainThreadDispatcher;
 import io.github.jichuo1.meguviz.android.window.ViewScope;

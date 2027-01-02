@@ -8,17 +8,18 @@
 > - `RetiringRegistry` 无锁分条读路径与 JMM：[REGISTRY_READ_PATH.md](REGISTRY_READ_PATH.md)
 > - 窗口 Insets 与回调分发加固：[WINDOW_DISPATCH.md](WINDOW_DISPATCH.md)
 
-## 一、现行快路径总览
+## 一、现行快路径与自适应后端总览
 
-| 组件 | 现行快路径实现 | 面向开发者的显式指引（`[main]` 为当前源码新增，尚未进 Central `1.2.0`） |
+| 组件 | 现行快路径与自适应后端实现 | 面向开发者的显式指引（`[main]` 为 `1.2.3` 新增，尚未进 Central `1.2.0`） |
 | --- | --- | --- |
-| **`BoundedMailbox`** | `WorkHandle` 压至 **48 B**（`volatile byte outcome` + `byte flags` + 互斥合并 `mailboxOrFailure` / `slotOrPrev`）；侵入式 `Slot.latest` / `SlotQueue` / `HandleQueue`；`drainBatch` 复用且在 `finally { synchronized(lock) }` 内清理；`offerInternal` 拆分令 `offer*` 可热内联；无句柄路径复用上限 `64` 的 `freeHead` 池 | 不需逐条取消句柄时优先用 `tryOfferState`/`tryOfferCommand` `[main]`（无 `release` 稳态 **`0 B/offer`**）或复用生产者独占 `Offers` + `submitWithoutHandles()` `[main]`（Central `1.2.0` 用 `Offers.submit()`） |
-| **`FrameScheduler`** | `int pendingCount` O(1) 有活判定 + `channels.size() <= 64` 时用 `long pendingBits` + `Long.numberOfTrailingZeros` 实现真 **O(pending)** 轮转派发；复用实例数组 `BatchEntry[]`（重入安全退让） | 单窗口共享一个 `FrameScheduler`；`WindowSession.open` 默认懒创建，纯观察页面零调度器开销 |
+| **`BoundedMailbox`** | `WorkHandle` 压至 **48 B**（`volatile byte outcome` + `byte flags` + 互斥合并 `mailboxOrFailure` / `slotOrPrev`）；侵入式 `Slot.latest` / `SlotQueue` / `HandleQueue`；锁前 `closed`/父域无锁快拒；7 参 `parentScope` 门控；`drain()` API 33+ `1 ms` 尾留切片且保证每帧至少一条命令不被状态饿死；`Offers` 与 `drainBatch` 超过 `256` 后自动回缩至 `64`；无句柄路径复用上限 `64` 的 `freeHead` 池；`setOwnerCloseListener` 归还公开 `onClose()` | 不需逐条取消句柄时优先用 `tryOfferState`/`tryOfferCommand` `[main]`（无 `release` 稳态 **`0 B/offer`**）或复用生产者独占 `Offers` + `submitWithoutHandles()` `[main]`（Central `1.2.0` 用 `Offers.submit()`）；通过 `ViewScope.openMailbox` 创建的邮箱已自动接入父窗口门控并可直接调用 `onClose()` |
+| **`FrameScheduler`** | `int pendingCount` O(1) 有活判定；`channels.size() <= 64` 走单字 `long pendingBits` + `Long.numberOfTrailingZeros` 真 **O(pending)** 轮转，`>64` 自动扩展至多字 `long[] extraPendingBits` 位图（删通道自动压缩回退单字）；API 33+ 按 `1 ms` 尾留切片（每帧至少推进 1 个通道）；实例数组 `BatchEntry[]` 复用且在 `length >= 64` 连续 8 帧低水位时迟滞缩容至 `max(16, size * 2)` | 单窗口共享一个 `FrameScheduler`；`WindowSession.open` 默认懒创建，纯观察页面零调度器开销 |
 | **`FrameTick`** | 原始字段直存 `boolean hasDeadline` / `hasPresentation` + `long` 时间戳，避免 48 B 不可变帧对象外任何额外装箱；无异常符号溢出计算 | 帧回调热路径用 `hasDeadline()` + `deadlineNanosOr(fb)` / `expectedPresentationNanosOr(fb)` / `workBudgetNanosOr(now, reserve, fb)` `[main]`，替代装箱 `Long` 访问器 |
-| **`BudgetFrameDriver` / `ChoreographerDriver`** | `WindowSession.open` 默认接入 `BudgetFrameDriver(owner, true)`（API 33+ 读 `FrameTimeline.deadlineNanos`，过滤非正 deadline 与元数据异常回退 unknown）；双驱动均维护 2 槽位 `pending`/`spare` 乒乓复用 | 无需额外包装 `Choreographer`；独立构造 `FrameScheduler` 时也推荐传入 `new BudgetFrameDriver(owner, true)` |
-| **`MainThreadDispatcher`** | 进程级共享主线程 `Handler` 单例（按 `Looper.getMainLooper()` 身份核验，测试替换 Looper 自动重建） | 用 `MainThreadDispatcher.shared()` `[main]` 替代多处 `new MainThreadDispatcher()` |
-| **`LifecycleScope`** | 同 `OwnerDispatcher` 额外域走 `EpochDomain.matchesForOwner` 消除重复 `checkOwner()`；`observeActive` 仅在活跃态翻转时同步通知 | 子组件用 `observeActive(Consumer<Boolean>)` `[main]` 与 `onClose(Runnable)` `[main]` 挂接，避免手工串联启停状态 |
-| **`RetiringRegistry`** | `maxLeases <= 16` 缓存行填充单许可 `PermitStripe`（1 次 L1 CAS + Dekker + `lazySet(null)`）；`>16` 16 分条无锁计数；`Lease.close()` 用 `AtomicReferenceFieldUpdater` CAS 无锁释放；`replace()` 先校验再分配 | 稳态并发读直接走 `tryAcquire()` / `snapshot()` / `close()`（零全局锁）；控制 `maxLeases <= 16` 可命中单许可快路径 |
+| **`BudgetFrameDriver` / `ChoreographerDriver`** | `WindowSession.open` 默认接入 `BudgetFrameDriver(owner, true)`（API 33+ 读 `FrameTimeline.deadlineNanos`，过滤非正 deadline 与元数据异常回退 unknown）；两驱动均按 `Looper` 建立引用计数共享 VSync/Frame 扇出 Hub（`VsyncHub` / `FrameHub`），同一线程多个驱动合并为单次平台回调注册、空闲归零立即从静态表摘除，并保留单客户端零快照数组快路径与回调对象复用 | 无需额外包装 `Choreographer`；独立构造 `FrameScheduler` 时也推荐传入 `new BudgetFrameDriver(owner, true)` |
+| **`MainThreadDispatcher`** | 进程级共享主线程 `Handler` 单例（按 `Looper.getMainLooper()` 身份核验，测试替换 Looper 自动重建）；`new MainThreadDispatcher()` 惰性 DCL 解析 `Looper`/`Handler`，支持纯 JVM 构造与空操作 `remove`；新增 `dispatch(Runnable)` 主线程内联/跨线程投递 | 生产优先用 `MainThreadDispatcher.shared()` `[main]`，并可用 `dispatch(Runnable)` 简化主/子线程统一派发 |
+| **`LifecycleScope` / `ResourceState`** | 同 `OwnerDispatcher` 额外域走 `EpochDomain.matchesForOwner` 消除重复 `checkOwner()`；`observeActive` 仅在活跃态翻转时同步通知；新增 `trySetAttached`/`trySetStarted`/`trySetVisible` 避免关闭竞态抛错；`ResourceState.trimCache(maxEntries)` / `clearCache()` 按 LRU 裁剪或清空派生值缓存而不推进代次 | 子组件用 `observeActive(Consumer<Boolean>)` `[main]` 与 `onClose(Runnable)` `[main]` 挂接；低内存回调可调 `resourceState.trimCache(n)` / `clearCache()` `[main]` 释放缓存而不作废既有令牌 |
+| **`MemoryBudgetObserver`** | API 37.2 `MemoryBudgetApi37` 运行时完整版本隔离；2 参默认重载按需懒建进程共享后台守护 `HandlerThread`（`"meguviz-memory-budget"`）；`close()` 立即断开静态 `Relay` 并在归属线程或死线程场景安全注销，避免 teardown 崩溃 | 优先用 `observeAuto` / `observeProcess` / `observePackage(context, cb)` `[main]`，回调收阈值 `budgetBytes`，在归属 Looper 上读 `snapshot()` 获取当前用量 |
+| **`RetiringRegistry`** | `maxLeases <= 16` 缓存行填充单许可 `PermitStripe`（1 次 L1 CAS + Dekker + `lazySet(null)`）；`>16` 16 分条无锁计数；黄金比例 `threadHash()` + 互质 `probeStep()` 降低条带碰撞；`Lease.close()` 用 `AtomicReferenceFieldUpdater` CAS 无锁释放；`replace()` 先校验再分配；内置 R8 `consumer-rules.pro` 保护反射字段名 | 稳态并发读直接走 `tryAcquire()` / `snapshot()` / `close()`（零全局锁）；控制 `maxLeases <= 16` 可命中单许可快路径 |
 
 ## 二、Round 2 静默宿主 JVM 基准真值（OpenJDK `25.0.5.1`）
 
@@ -47,6 +48,15 @@
 | --- | --- | --- | --- | --- |
 | `steady`（含 `snapshot().bind`） | `171` / `178` / **`27 ns/op`** | `10.51` / `10.20` / **`3.74 ms`** | `0` | 无锁单许可 `PermitStripe`（4 workers `<= 16`）；热态 rep2 达 `27 ns/op`（容器多核调度下前两轮存在 OS 调度抖动，如实保留全部 3 轮） |
 | `acquire`（不含 `snapshot`） | **`43`** / `106` / `248 ns/op` | `5.65` / `5.46` / `9.57 ms` | `0` | 同等无锁 `tryAcquire`/`close` 流量，校验和 `148,000` 一致 |
+
+### 4. Round 3 静默宿主对照补测（OpenJDK `25.0.5.1`，Linux `x86_64` 纯宿主 JVM）
+
+以下对照数据在同一静默宿主环境采集（不外推 Android/ART 或真机帧率）：
+- **既有基准复测**：`FrameBufferBenchmark` rep2 C2 稳态 `6,762 ns/frame` / `2,352 B/frame`（`gc=0`）；`MailboxOffersBenchmark` `items (1p)` `508.8 ns/offer` / `76.0 B/offer`，`batch (4p)` `1,115.7 ns/offer` / `52.0 B/offer`（吞吐相对 R2 提升 `1.19–1.24×`，分配持平）；`RegistryReadBenchmark` `steady` 中位 `176 ns/op`（最低 `97 ns/op`），`acquire` 中位 `76 ns/op`。
+- **共享 VSync / Frame Hub（3 并发驱动对照）**：API 33+ `VsyncDriver`（`VsyncHub`）与 API `<33` `ChoreographerDriver`（`FrameHub`）每帧平台回调注册数均由 `3 → 1`，活跃客户端归零后静态 `hubs` 自动清零（`1 → 0`）；依次取消 3 个驱动时 `removeVsyncCallback` 为 `0/0/1`（R2 为 `1/2/3`）。
+- **`FrameScheduler` `size > 64` 多字位图与高水位缩容（100,000 帧中位数）**：
+  - 稀疏调度加速（R2 线性扫描 → R3 多字位图）：`size=65`（`p=1/4/8`）`2.06× / 2.32× / 2.52×`；`size=128` `6.52× / 6.05× / 4.16×`；`size=256` `4.75× / 10.05× / 6.93×`；`size=512` `12.11× / 16.67× / 11.09×`；满载 `size=128, p=128` `3,334 → 3,040 ns`（`1.10×`，`0 B/frame`）。
+  - 内存回缩验证：`size=256` 缩回 `size=16` 后，`extraPendingBits` 归 `null`，连续 8 帧后 `batchEntries` 由 `256` 缩容至 `32`。
 
 ## 三、历史关键加固摘要（2026-11）
 

@@ -12,9 +12,15 @@
 - **热路径方法内联拆分**：将 `offerState`/`offerCommand` 的重逻辑抽入 `offerInternal`，使公开薄包装满足 HotSpot C2 内联阈值，在合适调用点允许标量替换 `new Submission(...)`（`-24 B/offer`）；同时 `Offers.reset(false)` 跳过已被 `submit()` 清空的载荷数组，`admitAll` 直接返回 `accepted` 计数。
 - **全 O(1) 侵入式队列**：最新状态直接挂在 `Slot.latest`、状态排空序为侵入式双向链表 `SlotQueue`、待决命令为侵入式双向链表 `HandleQueue`；取消、替换、暂停与 `terminateLocked` 均为 O(1) 摘链（消除早期 `IdentityHashMap` / `ArrayDeque` 分配与 `pendingCommands` 退化风险）。
 
-### 2. 第二层：无句柄零分配快路径（`[main / 下一版本]`）
+### 2. 第二层：无句柄零分配快路径（`[1.2.3 / main]`）
 - 新增 `tryOfferState(Slot, WorkToken, Runnable[, Runnable])`、`tryOfferCommand(WorkToken, Runnable[, Runnable])` 与 `Offers.submitWithoutHandles()`。
-- **并发与对象池安全不变量**：仅当节点带有 `FLAG_UNEXPOSED`（从未向调用方暴露 `WorkHandle`）且 `release == NOOP_RELEASE` 时允许标记 `FLAG_POOLABLE`；`recycleLocked` 严格校验 `!closed && (flags & (FLAG_POOLABLE | FLAG_IN_BATCH)) == FLAG_POOLABLE && outcome != OUTCOME_PENDING && outcome != OUTCOME_RUNNING` 并清空全部载荷后，才在既有 `synchronized (lock)` 内归还上限 `64` 的单向空闲链表 `freeHead`（防止 `setPaused(true)` 中途重入队的状态项被误回收）；`terminateAll()` 立即置空 `freeHead = null`。
+- **并发与对象池安全不变量**：仅当未向调用方暴露 `WorkHandle`（`unexposed == true`）且 `release == NOOP_RELEASE` 时标记 `FLAG_POOLABLE`；`recycleLocked` 校验 `!closed && (flags & (FLAG_POOLABLE | FLAG_IN_BATCH)) == FLAG_POOLABLE && outcome != OUTCOME_PENDING && outcome != OUTCOME_RUNNING` 并清空全部载荷后，才在既有 `synchronized (lock)` 内归还上限 `64` 的单向空闲链表 `freeHead`（防止 `setPaused(true)` 中途重入队的状态项被误回收）；`terminateAll()` 立即置空 `freeHead = null`。
+
+### 3. 第三层：自适应缩容、无锁快拒与帧预算切片（`[1.2.3 / main]`）
+- **锁前无锁快拒**：`offerInternal` 与 `tryOfferInternal` 进入 `synchronized (lock)` 前先读 `volatile boolean closed` 与 `admissionClosedByScopeOrParent()`，邮箱或父域已关闭时直接返回 `REJECTED_CLOSED`，避免退场期无谓争锁。
+- **父域门控与公开 `onClose()` 归还**：新增 7 参 `parentScope` 构造器供 `ViewScope.openMailbox` 接入 `session.lifecycle()`；新增独立 `setOwnerCloseListener(Runnable)`，让外部调用方可持续使用公开 `onClose(Runnable)`。
+- **帧预算切片不饿死命令**：`drain()` 在 `tick.hasDeadline()` 生效且 `i > 0` 时按 `1 ms` 尾留（`DEADLINE_RESERVE_NANOS`）切片，并将未执行项逆序放回各自队列头部；若本帧尚未运行过命令，放行首条待决命令（`allowFirstCommand`）防止持续状态更新饿死命令。
+- **高水位缩容**：`Offers.reset()` 在暂存数组长度 `> 256` 时缩容回 `64`；`drainBatch` 在历史容量 `> 256` 且队列排空后经 `trimToSize()` + `ensureCapacity(64)` 回缩，避免突发尖峰后长期驻留大数组。
 
 ## 二、Round 2 静默宿主实测（OpenJDK `25.0.5.1`）
 
@@ -36,7 +42,7 @@
 | --- | --- | --- |
 | 2026-11 早期轮次 | 单例 `Signal` 复用、`setPaused` 幂等、移除共享 `Signal` 按引用删除根治唤醒停摆、构造器 `scope.own` 失败回滚通道泄漏、`WorkHandle` 合并 `Item`/`Terminal` | 8 邮箱每帧分配由 `~7,408 B` 逐步降至 `3,112 B`；3,000 轮双生产者并发门控零停摆（窗口侧同类加固见 [WINDOW_DISPATCH.md](WINDOW_DISPATCH.md)） |
 | 2026-12 Round 1 (`86175bb`) | 全面侵入式 `Slot.latest` / `SlotQueue` / `HandleQueue` + `terminateLocked` `pendingCommands` 修复 | `staging-to-run` 提速 `1.85–9.69×`，每 offer 减 `8 B` |
-| 2026-12 Round 2（当前 `main`） | `WorkHandle` 压至 `48 B`、`drainBatch` 锁内清理、`offerInternal` 拆分、无句柄 `tryOffer*`/`submitWithoutHandles` 节点池 | `FrameBuffer` 最低 `2,352 B/帧`；无句柄无 `release` 路径邮箱精确 **`0 B/offer`** |
+| 2026-12 Round 2–3（当前 `1.2.3`） | `WorkHandle` 压至 `48 B`、`drainBatch` 锁内清理、`offerInternal` 拆分、无句柄 `tryOffer*`/`submitWithoutHandles` 节点池、锁前无锁快拒、7 参 `parentScope`、API 33+ 切片防饿死、高水位缩容 | `FrameBuffer` 最低 `2,352 B/帧`；无句柄无 `release` 路径邮箱精确 **`0 B/offer`**；突发尖峰后数组自动回缩至 `64` |
 
 ## 四、跨平台复现方式
 
@@ -62,4 +68,4 @@ pwsh -File scripts/run-gradle.ps1 verifyHost
 ## 五、残余风险与适用范围说明
 
 - 极端抢占窗口下若 owner 队列出现重复 `Signal`，多余一次会因 `signalPending` 检查早退，不漏唤醒也不重复请求平台帧。
-- 上述数据均采集自宿主 HotSpot JVM，不含 ART 与真机测量，不作为真机帧 pacing 验收结论；完整门禁 `verifyHost` 需在 JDK 25 或 JDK 27 环境下执行（当前 `android-runtime` 单测 `122` 项全绿）。
+- 上述数据均采集自宿主 HotSpot JVM，不含 ART 与真机测量，不作为真机帧 pacing 验收结论；完整门禁 `verifyHost` 需在 JDK 25 或 JDK 27 环境下执行（当前 `verification/required-host-tests.json` 收录 `android-runtime` 单测 `136` 项）。

@@ -63,7 +63,7 @@ public final class ScopedResourceLoader implements AutoCloseable {
         private final ScopedResourceLoader loader;
         private final AtomicReference<Object> provider;
         private PreparedApk(ScopedResourceLoader loader, Object provider) {
-            this.loader = loader; this.provider = new AtomicReference<>(Objects.requireNonNull(provider));
+            this.loader = loader; this.provider = new AtomicReference<>(Objects.requireNonNull(provider, "provider"));
         }
         /** True until it is installed or closed. */
         public boolean isPending() { return provider.get() != null; }
@@ -80,7 +80,7 @@ public final class ScopedResourceLoader implements AutoCloseable {
     private final ProviderFactory providerFactory;
     private final LinkedHashMap<String, Object> providers = new LinkedHashMap<>();
     private final ArrayList<Object> owned = new ArrayList<>();
-    private boolean closed, faulted;
+    private volatile boolean closed, faulted;
 
     /**
      * Opens a scoped {@code ResourcesLoader} on API 30+ for {@code resources}, which must be the
@@ -92,8 +92,11 @@ public final class ScopedResourceLoader implements AutoCloseable {
      * {@link #close()} may be retried.</p>
      */
     public static OpenResult open(ResourceScope scope, Resources resources) {
-        checkMain(); Objects.requireNonNull(scope); Objects.requireNonNull(resources);
-        if (!scope.owns(resources)) throw new IllegalArgumentException("Resources do not belong to scope");
+        checkMain(); Objects.requireNonNull(scope, "scope"); Objects.requireNonNull(resources, "resources");
+        if (!scope.owns(resources)) {
+            throw new IllegalArgumentException(
+                    "Resources do not belong to scope: pass the exact Resources instance owned by ResourceScope (scope.owns(resources) == true).");
+        }
         if (Build.VERSION.SDK_INT < 30) return new OpenResult(Status.UNSUPPORTED, null);
         return new OpenResult(Status.OPENED, openInternal(scope, new Api30(resources), Api30Providers.INSTANCE));
     }
@@ -103,7 +106,10 @@ public final class ScopedResourceLoader implements AutoCloseable {
     }
 
     private static ScopedResourceLoader openInternal(ResourceScope scope, Backend backend, ProviderFactory factory) {
-        checkMain(); Objects.requireNonNull(scope).state(); Objects.requireNonNull(backend); Objects.requireNonNull(factory);
+        checkMain();
+        Objects.requireNonNull(scope, "scope").state();
+        Objects.requireNonNull(backend, "backend");
+        Objects.requireNonNull(factory, "factory");
         ScopedResourceLoader result = new ScopedResourceLoader(scope, backend, factory);
         result.invalidateRequired();
         try { backend.attach(); }
@@ -142,7 +148,7 @@ public final class ScopedResourceLoader implements AutoCloseable {
     private void requireOpen() {
         checkMain(); if (closed) throw new IllegalStateException("Closed loader: this ScopedResourceLoader is closed (close() was called), so the call is refused. Open a new loader for the live scope.");
         scope.state().snapshot();
-        if (faulted) throw new IllegalStateException("Loader faulted; close it");
+        if (faulted) throw new IllegalStateException("Loader faulted: a previous operation failed on this ScopedResourceLoader; call close() to release it before opening a new loader.");
     }
     private void invalidateRequired() {
         ResourceState state = scope.state(); state.invalidateResources(); state.invalidateTheme();
@@ -156,7 +162,7 @@ public final class ScopedResourceLoader implements AutoCloseable {
 
     /** Adds or reloads a slot. Replacing an existing slot preserves its provider precedence. */
     public void putApk(String slot, ParcelFileDescriptor descriptor) throws IOException {
-        requireOpen(); Objects.requireNonNull(slot); Objects.requireNonNull(descriptor);
+        requireOpen(); Objects.requireNonNull(slot, "slot"); Objects.requireNonNull(descriptor, "descriptor");
         if (slot.isEmpty()) throw new IllegalArgumentException("Nonempty slot required");
         install(slot, backend.fromApk(descriptor));
     }
@@ -169,7 +175,15 @@ public final class ScopedResourceLoader implements AutoCloseable {
      * it is not installed (for example because the loader closed in the meantime).
      */
     public PreparedApk prepareApk(ParcelFileDescriptor descriptor) throws IOException {
-        Objects.requireNonNull(descriptor);
+        Objects.requireNonNull(descriptor, "descriptor");
+        if (closed) {
+            throw new IllegalStateException(
+                    "Closed loader: this ScopedResourceLoader is already closed, so prepareApk() is refused before loading the APK.");
+        }
+        if (faulted) {
+            throw new IllegalStateException(
+                    "Loader faulted: this ScopedResourceLoader is faulted and must be closed before calling prepareApk().");
+        }
         return new PreparedApk(this, providerFactory.fromApk(descriptor));
     }
 
@@ -180,7 +194,7 @@ public final class ScopedResourceLoader implements AutoCloseable {
      * the caller still owns it.
      */
     public void putPrepared(String slot, PreparedApk prepared) {
-        requireOpen(); Objects.requireNonNull(slot); Objects.requireNonNull(prepared);
+        requireOpen(); Objects.requireNonNull(slot, "slot"); Objects.requireNonNull(prepared, "prepared");
         if (slot.isEmpty()) throw new IllegalArgumentException("Nonempty slot required");
         if (prepared.loader != this) throw new IllegalArgumentException("Prepared by another loader");
         Object provider = prepared.provider.getAndSet(null);
@@ -210,7 +224,7 @@ public final class ScopedResourceLoader implements AutoCloseable {
 
     /** Removes and closes only a provider created by this session. */
     public boolean remove(String slot) {
-        requireOpen(); Objects.requireNonNull(slot);
+        requireOpen(); Objects.requireNonNull(slot, "slot");
         Object previous = providers.get(slot);
         if (previous == null) return false;
         ArrayList<Object> ordered = new ArrayList<>(providers.size() - 1);
@@ -242,15 +256,12 @@ public final class ScopedResourceLoader implements AutoCloseable {
         invalidateIfAlive();
         Throwable failure = null;
         try { backend.detach(); } catch (Throwable error) { failure = error; }
-        boolean cleared = false;
-        try { backend.setProviders(Collections.emptyList()); cleared = true; }
+        try { backend.setProviders(Collections.emptyList()); }
         catch (Throwable error) { failure = combine(failure, error); }
-        if (cleared) {
-            providers.clear();
-            for (Object provider : new ArrayList<>(owned)) {
-                try { backend.closeProvider(provider); owned.remove(provider); }
-                catch (Throwable error) { failure = combine(failure, error); }
-            }
+        providers.clear();
+        for (Object provider : new ArrayList<>(owned)) {
+            try { backend.closeProvider(provider); owned.remove(provider); }
+            catch (Throwable error) { failure = combine(failure, error); }
         }
         if (failure != null) {
             faulted = true;
@@ -300,9 +311,21 @@ public final class ScopedResourceLoader implements AutoCloseable {
             return Api30Providers.INSTANCE.fromApk(descriptor);
         }
         @Override public void setProviders(List<Object> ordered) {
-            List<ResourcesProvider> converted = new ArrayList<>(ordered.size());
-            for (int i = 0, size = ordered.size(); i < size; i++) converted.add((ResourcesProvider) ordered.get(i));
-            loader.setProviders(converted);
+            int size = ordered.size();
+            if (size == 0) {
+                loader.setProviders(Collections.emptyList());
+                return;
+            }
+            for (int i = 0; i < size; i++) {
+                Object entry = ordered.get(i);
+                if (!(entry instanceof ResourcesProvider)) {
+                    throw new ClassCastException("Expected ResourcesProvider at index " + i + ", got "
+                            + (entry == null ? "null" : entry.getClass().getName()));
+                }
+            }
+            @SuppressWarnings("unchecked")
+            List<ResourcesProvider> typed = (List<ResourcesProvider>) (List<?>) ordered;
+            loader.setProviders(typed);
         }
         @Override public void detach() { resources.removeLoaders(loader); }
         @Override public void closeProvider(Object provider) { Api30Providers.INSTANCE.closeProvider(provider); }

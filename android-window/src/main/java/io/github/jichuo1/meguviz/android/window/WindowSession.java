@@ -11,6 +11,8 @@ package io.github.jichuo1.meguviz.android.window;
 import android.content.Context;
 import android.view.View;
 import android.view.Window;
+import androidx.annotation.AnyThread;
+import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import io.github.jichuo1.meguviz.android.runtime.core.*;
 import io.github.jichuo1.meguviz.android.runtime.platform.BudgetFrameDriver;
@@ -39,6 +41,8 @@ public final class WindowSession implements AutoCloseable {
      */
     public enum Permission { OBSERVE, APPLY_LOCAL, OWN_WINDOW }
     private static final WeakHashMap<Window, WeakReference<WindowSession>> WINDOW_OWNERS = new WeakHashMap<>();
+    private static final ViewScope[] EMPTY_VIEWS = new ViewScope[0];
+    private static final WindowFrameChannel[] EMPTY_CHANNELS = new WindowFrameChannel[0];
     private static final ErrorSink DEFAULT_ERROR_SINK =
             error -> android.util.Log.e("MeguvizAndroid", "Window operation failed", error);
     private final OwnerDispatcher owner;
@@ -50,7 +54,9 @@ public final class WindowSession implements AutoCloseable {
     private final ResourceScope resources;
     private final IdentityHashMap<View, ViewScope> views = new IdentityHashMap<>();
     private ViewScope singleView;
+    private ViewScope[] viewSnapshot = EMPTY_VIEWS;
     private final List<WindowFrameChannel> channels = new ArrayList<>();
+    private WindowFrameChannel[] channelSnapshot = EMPTY_CHANNELS;
     private Window window;
     private Context resourceContext;
     private View decor;
@@ -59,13 +65,26 @@ public final class WindowSession implements AutoCloseable {
     private final View.OnAttachStateChangeListener attachment = new View.OnAttachStateChangeListener() {
         @Override public void onViewAttachedToWindow(View view) {
             if (lifecycle.admissionClosed()) return;
-            resources.refreshConfiguration(); lifecycle.setAttached(true); refreshActivity();
+            resources.refreshConfiguration();
+            if (!lifecycle.trySetAttached(true)) return;
+            refreshActivity();
         }
         @Override public void onViewDetachedFromWindow(View view) {
-            if (lifecycle.admissionClosed()) return;
-            lifecycle.setAttached(false); refreshActivity();
+            if (!lifecycle.trySetAttached(false)) return;
+            refreshActivity();
         }
     };
+
+    /**
+     * Opens a window session on the main thread using {@code context.getPackageName()} as the
+     * resource namespace; equivalent to
+     * {@link #open(Window, Context, String, Permission) open(window, context, context.getPackageName(), permission)}.
+     */
+    @MainThread @NonNull
+    public static WindowSession open(@NonNull Window window, @NonNull Context context, @NonNull Permission permission) {
+        Objects.requireNonNull(context, "context");
+        return open(window, context, context.getPackageName(), permission);
+    }
 
     /**
      * Opens a window session on the main thread using {@link MainThreadDispatcher#shared()} and a
@@ -75,7 +94,8 @@ public final class WindowSession implements AutoCloseable {
      * <p>For AndroidX {@code ComponentActivity}/{@code AppCompatActivity}, prefer
      * {@code LifecycleAdapters.openWindow(...)} so start/stop/destroy forward automatically.</p>
      */
-    @NonNull public static WindowSession open(@NonNull Window window, @NonNull Context context, @NonNull String namespace, @NonNull Permission permission) {
+    @MainThread @NonNull
+    public static WindowSession open(@NonNull Window window, @NonNull Context context, @NonNull String namespace, @NonNull Permission permission) {
         MainThreadDispatcher owner = MainThreadDispatcher.shared();
         owner.checkOwner();
         return new WindowSession(owner, null, true, window, context, namespace, permission, DEFAULT_ERROR_SINK);
@@ -84,21 +104,26 @@ public final class WindowSession implements AutoCloseable {
     /** A shared scheduler remains owned by its creator when this window closes. */
     @NonNull public static WindowSession open(@NonNull OwnerDispatcher owner, @NonNull FrameScheduler scheduler, @NonNull Window window,
                                               @NonNull Context context, @NonNull String namespace, @NonNull Permission permission, @NonNull ErrorSink errors) {
-        return new WindowSession(owner, Objects.requireNonNull(scheduler), false, window, context, namespace, permission, errors);
+        return new WindowSession(owner, Objects.requireNonNull(scheduler, "scheduler"), false, window, context, namespace, permission, errors);
     }
 
     private WindowSession(OwnerDispatcher owner, FrameScheduler scheduler, boolean ownsScheduler, Window window,
                           Context context, String namespace, Permission permission, ErrorSink errors) {
-        this.owner = Objects.requireNonNull(owner); owner.checkOwner();
-        this.scheduler = ownsScheduler ? scheduler : Objects.requireNonNull(scheduler);
+        this.owner = Objects.requireNonNull(owner, "owner"); owner.checkOwner();
+        this.scheduler = ownsScheduler ? scheduler : Objects.requireNonNull(scheduler, "scheduler");
         this.ownsScheduler = ownsScheduler;
-        this.window = Objects.requireNonNull(window); this.permission = Objects.requireNonNull(permission);
-        resourceContext = Objects.requireNonNull(context);
-        errorSink = Objects.requireNonNull(errors);
+        this.window = Objects.requireNonNull(window, "window");
+        this.permission = Objects.requireNonNull(permission, "permission");
+        resourceContext = Objects.requireNonNull(context, "context");
+        Objects.requireNonNull(namespace, "namespace");
+        errorSink = Objects.requireNonNull(errors, "errors");
         if (permission == Permission.OWN_WINDOW) {
             synchronized (WINDOW_OWNERS) {
                 WeakReference<WindowSession> previous = WINDOW_OWNERS.get(window);
-                if (previous != null && previous.get() != null) throw new IllegalStateException("Window already has an owner");
+                if (previous != null && previous.get() != null) {
+                    throw new IllegalStateException(
+                            "Window already has an OWN_WINDOW owner: at most one live OWN_WINDOW WindowSession is allowed per Window. Close the existing owner session first, or open an OBSERVE/APPLY_LOCAL session instead.");
+                }
             }
         }
         lifecycle = new LifecycleScope(owner, errors);
@@ -106,7 +131,10 @@ public final class WindowSession implements AutoCloseable {
         boolean attachedListener = false;
         try {
             decor = window.getDecorView();
-            if (decor == null) throw new IllegalStateException("Window has no decor view");
+            if (decor == null) {
+                throw new IllegalStateException(
+                        "Window has no decor view: Window.getDecorView() returned null. Open the WindowSession after the Window has been initialized.");
+            }
             lifecycle.onClose(this::releaseOwned);
             decor.addOnAttachStateChangeListener(attachment);
             attachedListener = true;
@@ -114,7 +142,10 @@ public final class WindowSession implements AutoCloseable {
             if (permission == Permission.OWN_WINDOW) {
                 synchronized (WINDOW_OWNERS) {
                     WeakReference<WindowSession> previous = WINDOW_OWNERS.get(window);
-                    if (previous != null && previous.get() != null) throw new IllegalStateException("Window already has an owner");
+                    if (previous != null && previous.get() != null) {
+                        throw new IllegalStateException(
+                                "Window already has an OWN_WINDOW owner: at most one live OWN_WINDOW WindowSession is allowed per Window. Close the existing owner session first, or open an OBSERVE/APPLY_LOCAL session instead.");
+                    }
                     WINDOW_OWNERS.put(window, new WeakReference<>(this));
                 }
             }
@@ -143,60 +174,134 @@ public final class WindowSession implements AutoCloseable {
         return current;
     }
 
-    @NonNull public OwnerDispatcher dispatcher() { return owner; }
-    @NonNull public Permission permission() { return permission; }
-    @NonNull public LifecycleScope lifecycle() { return lifecycle; }
-    @NonNull public ResourceScope resources() { checkOpen(); return resources; }
+    @AnyThread @NonNull public OwnerDispatcher dispatcher() { return owner; }
+    @AnyThread @NonNull public Permission permission() { return permission; }
+    @AnyThread @NonNull public LifecycleScope lifecycle() { return lifecycle; }
+    @MainThread @NonNull public ResourceScope resources() { checkOpen(); return resources; }
     /** Cold-path access to an existing binding's authoritative domain, including local themes. */
-    @NonNull public ResourceScope resourcesFor(@NonNull View view) {
-        checkOpen(); Objects.requireNonNull(view);
+    @MainThread @NonNull public ResourceScope resourcesFor(@NonNull View view) {
+        checkOpen(); Objects.requireNonNull(view, "view");
         ViewScope scope = views.get(view);
-        if (scope == null) throw new IllegalArgumentException("View is not scoped in this window session");
+        if (scope == null) {
+            throw new IllegalArgumentException(
+                    "View is not scoped in this window session: call session.scope(view) before requesting resourcesFor(view) for "
+                            + view.getClass().getName() + ".");
+        }
         return scope.resources();
     }
-    @NonNull public FrameScheduler scheduler() { checkOpen(); return ensureScheduler(); }
-    @NonNull public Window window() { checkOpen(); return window; }
+    @MainThread @NonNull public FrameScheduler scheduler() { checkOpen(); return ensureScheduler(); }
+    @MainThread @NonNull public Window window() { checkOpen(); return window; }
     ErrorSink errors() { return errorSink; }
     void checkOpen() {
         owner.checkOwner();
         if (lifecycle.admissionClosed()) throw new IllegalStateException("Window session closed or closing: the session was closed or is being closed (for example its window was destroyed), so new work is refused. Use the session of the current window.");
     }
-    public void requirePermission(@NonNull Permission required) {
+    @MainThread public void requirePermission(@NonNull Permission required) {
         checkOpen();
         Objects.requireNonNull(required, "required");
-        if (permission.ordinal() < required.ordinal()) throw new SecurityException("Requires " + required);
+        if (permission.ordinal() < required.ordinal()) {
+            throw new SecurityException("Insufficient window permission: requires " + required
+                    + ", but this WindowSession was opened with " + permission
+                    + ". Reopen the session with Permission." + required + " or higher.");
+        }
     }
-    @NonNull public ViewScope scope(@NonNull View view) { return scope(view, resources.state().namespace()); }
-    @NonNull public ViewScope scope(@NonNull View view, @NonNull String resourceNamespace) {
+    @MainThread @NonNull public ViewScope scope(@NonNull View view) { return scope(view, resources.state().namespace()); }
+    @MainThread @NonNull public ViewScope scope(@NonNull View view, @NonNull String resourceNamespace) {
         checkOpen();
-        Objects.requireNonNull(view); Objects.requireNonNull(resourceNamespace);
-        if (views.containsKey(view)) throw new IllegalStateException("View already scoped in session");
+        Objects.requireNonNull(view, "view"); Objects.requireNonNull(resourceNamespace, "resourceNamespace");
+        if (views.containsKey(view)) {
+            throw new IllegalStateException("View already scoped in this window session: "
+                    + view.getClass().getName()
+                    + " already has an active ViewScope. Reuse the existing ViewScope or close it before scoping again.");
+        }
         ViewScope result = new ViewScope(this, view, resourceNamespace);
         views.put(view, result);
         singleView = views.size() == 1 ? result : null;
+        viewSnapshot = null;
         return result;
     }
     boolean sharesResources(Context context, String namespace) {
         return context == resourceContext && resources.state().namespace().equals(namespace);
     }
     void released(View view, ViewScope scope) {
-        if (view != null && views.get(view) == scope) views.remove(view);
+        if (view != null && views.get(view) == scope) {
+            views.remove(view);
+            viewSnapshot = null;
+        }
         if (singleView == scope) singleView = null;
         if (views.size() == 1 && singleView == null) singleView = views.values().iterator().next();
     }
+    private ViewScope[] snapshotViews() {
+        ViewScope[] current = viewSnapshot;
+        if (current == null) {
+            current = views.isEmpty() ? EMPTY_VIEWS : views.values().toArray(EMPTY_VIEWS);
+            viewSnapshot = current;
+        }
+        return current;
+    }
+    private WindowFrameChannel[] snapshotChannels() {
+        WindowFrameChannel[] current = channelSnapshot;
+        if (current == null) {
+            current = channels.isEmpty() ? EMPTY_CHANNELS : channels.toArray(EMPTY_CHANNELS);
+            channelSnapshot = current;
+        }
+        return current;
+    }
     boolean started() { return started; }
     boolean visible() { return visible; }
-    public void setStarted(boolean started) {
+    @MainThread public void setStarted(boolean started) {
         checkOpen();
         if (this.started == started) return;
-        this.started = started; lifecycle.setStarted(started); refreshActivity();
+        boolean previous = this.started;
+        this.started = started;
+        try { lifecycle.setStarted(started); }
+        catch (Throwable failure) { this.started = previous; throw failure; }
+        refreshActivity();
     }
-    public void setVisible(boolean visible) {
+    /**
+     * Owner-thread safe state sync: updates started state and returns {@code true} while admission
+     * is open, or returns {@code false} without throwing if close has already been requested.
+     */
+    @MainThread public boolean trySetStarted(boolean started) {
+        owner.checkOwner();
+        if (lifecycle.admissionClosed()) return false;
+        if (this.started == started) return !lifecycle.admissionClosed();
+        boolean previous = this.started;
+        this.started = started;
+        if (!lifecycle.trySetStarted(started)) {
+            this.started = previous;
+            return false;
+        }
+        refreshActivity();
+        return true;
+    }
+    @MainThread public void setVisible(boolean visible) {
         checkOpen();
         if (this.visible == visible) return;
-        this.visible = visible; lifecycle.setVisible(visible); refreshActivity();
+        boolean previous = this.visible;
+        this.visible = visible;
+        try { lifecycle.setVisible(visible); }
+        catch (Throwable failure) { this.visible = previous; throw failure; }
+        refreshActivity();
     }
-    public void refreshConfiguration() {
+    /**
+     * Owner-thread safe state sync: updates visibility state and returns {@code true} while
+     * admission is open, or returns {@code false} without throwing if close has already been requested.
+     */
+    @MainThread public boolean trySetVisible(boolean visible) {
+        owner.checkOwner();
+        if (lifecycle.admissionClosed()) return false;
+        if (this.visible == visible) return !lifecycle.admissionClosed();
+        boolean previous = this.visible;
+        this.visible = visible;
+        if (!lifecycle.trySetVisible(visible)) {
+            this.visible = previous;
+            return false;
+        }
+        refreshActivity();
+        return true;
+    }
+    @MainThread public void refreshConfiguration() {
         checkOpen(); resources.refreshConfiguration();
         int count = views.size();
         if (count == 0) return;
@@ -205,7 +310,11 @@ public final class WindowSession implements AutoCloseable {
             only.refreshResources();
             return;
         }
-        for (ViewScope scope : new ArrayList<>(views.values())) scope.refreshResources();
+        ViewScope[] snapshot = snapshotViews();
+        for (int i = 0, len = snapshot.length; i < len; i++) {
+            if (lifecycle.admissionClosed()) return;
+            snapshot[i].refreshResources();
+        }
     }
     private void refreshActivity() {
         int viewCount = views.size();
@@ -213,36 +322,47 @@ public final class WindowSession implements AutoCloseable {
             ViewScope only = singleView != null ? singleView : views.values().iterator().next();
             only.refreshOwner();
         } else if (viewCount > 1) {
-            for (ViewScope scope : new ArrayList<>(views.values())) scope.refreshOwner();
+            ViewScope[] snapshot = snapshotViews();
+            for (int i = 0, len = snapshot.length; i < len; i++) {
+                snapshot[i].refreshOwner();
+            }
         }
         int channelCount = channels.size();
         if (channelCount == 1) {
             channels.get(0).refresh();
         } else if (channelCount > 1) {
-            for (WindowFrameChannel channel : new ArrayList<>(channels)) channel.refresh();
+            WindowFrameChannel[] snapshot = snapshotChannels();
+            for (int i = 0, len = snapshot.length; i < len; i++) {
+                snapshot[i].refresh();
+            }
         }
     }
     /** Registers a session-lifetime {@link Registration} closed when this session closes. */
-    @NonNull public Registration own(@NonNull Registration registration) { return lifecycle.own(registration); }
+    @MainThread @NonNull public Registration own(@NonNull Registration registration) {
+        return lifecycle.own(Objects.requireNonNull(registration, "registration"));
+    }
     /**
      * Opens a window-scoped frame channel that automatically pauses frame delivery while the
      * session is inactive and closes when the session closes. Lazily creates the session's
      * {@link FrameScheduler} on first use.
      */
-    @NonNull public WindowFrameChannel openFrameChannel(@NonNull Object identity, @NonNull FrameScheduler.FrameWork callback, int quota) {
+    @MainThread @NonNull public WindowFrameChannel openFrameChannel(@NonNull Object identity, @NonNull FrameScheduler.FrameWork callback, int quota) {
         checkOpen();
+        Objects.requireNonNull(identity, "identity");
+        Objects.requireNonNull(callback, "callback");
         WindowFrameChannel result = new WindowFrameChannel(ensureScheduler(), identity, callback, quota);
         channels.add(result);
+        channelSnapshot = null;
         return result;
     }
     /** Thread-safe close request; stops admission immediately and posts owner-thread teardown if off-main. */
-    @NonNull public LifecycleScope.CloseRequest requestClose() { return lifecycle.requestClose(); }
+    @AnyThread @NonNull public LifecycleScope.CloseRequest requestClose() { return lifecycle.requestClose(); }
     /** Closes this window session idempotently on the owner thread, releasing views, channels, resources, and owned scheduler. */
-    @Override public void close() { lifecycle.close(); }
+    @MainThread @Override public void close() { lifecycle.close(); }
     private void releaseOwned() {
         List<AutoCloseable> releasing = new ArrayList<>(views.size() + channels.size() + 3);
-        releasing.addAll(views.values()); views.clear(); singleView = null;
-        releasing.addAll(channels); channels.clear();
+        releasing.addAll(views.values()); views.clear(); singleView = null; viewSnapshot = EMPTY_VIEWS;
+        releasing.addAll(channels); channels.clear(); channelSnapshot = EMPTY_CHANNELS;
         View oldDecor = decor; Window oldWindow = window;
         FrameScheduler ownedScheduler = ownsScheduler ? scheduler : null;
         decor = null; window = null; resourceContext = null; errorSink = null;
@@ -271,7 +391,7 @@ public final class WindowSession implements AutoCloseable {
         private boolean scheduledInUpstream;
 
         private WindowFrameChannel(FrameScheduler targetScheduler, Object identity, FrameScheduler.FrameWork work, int quota) {
-            this.work = Objects.requireNonNull(work);
+            this.work = Objects.requireNonNull(work, "work");
             channel = targetScheduler.openChannel(identity, (tick, allowance) -> {
                 scheduledInUpstream = false;
                 if (!lifecycle.isActive() || this.work == null) return 0;
@@ -282,27 +402,30 @@ public final class WindowSession implements AutoCloseable {
         }
 
         /** Returns {@code true} once this channel has closed directly or via its upstream scheduler/session. Owner thread only. */
-        public boolean isClosed() { owner.checkOwner(); return work == null; }
+        @MainThread public boolean isClosed() { owner.checkOwner(); return work == null; }
 
         /**
          * Registers a single owner-thread close listener invoked when this channel closes directly
          * or when its upstream {@link FrameScheduler} / {@link WindowSession} closes.
          */
-        public void onClose(@NonNull Runnable listener) {
+        @MainThread public void onClose(@NonNull Runnable listener) {
             owner.checkOwner();
             if (work == null) throw new IllegalStateException("Channel closed: this window frame channel was closed, so close listeners are refused. Open a new channel from the live session.");
-            if (closeListener != null) throw new IllegalStateException("Close listener already owned");
-            closeListener = Objects.requireNonNull(listener);
+            if (closeListener != null) {
+                throw new IllegalStateException(
+                        "Close listener already owned: WindowFrameChannel supports a single onClose() listener. Compose multiple teardown actions before calling onClose().");
+            }
+            closeListener = Objects.requireNonNull(listener, "listener");
         }
 
         /** Requests a frame callback on the owner thread; deferred automatically until the session is active. */
-        public void requestFrame() {
+        @MainThread public void requestFrame() {
             checkOpen(); if (work == null) throw new IllegalStateException("Channel closed: this window frame channel was closed, so requestFrame() is refused. Open a new channel from the live session.");
             requested = true; refresh();
         }
 
         /** Cancels any pending frame request for this channel on the owner thread. */
-        public void cancelPending() {
+        @MainThread public void cancelPending() {
             owner.checkOwner();
             requested = false;
             if (scheduledInUpstream) {
@@ -330,19 +453,19 @@ public final class WindowSession implements AutoCloseable {
             work = null;
             requested = false;
             scheduledInUpstream = false;
-            channels.remove(this);
+            if (channels.remove(this)) channelSnapshot = null;
             Runnable listener = closeListener;
             closeListener = null;
             if (listener != null) listener.run();
         }
 
         /** Closes this channel idempotently on the owner thread and invokes any registered {@link #onClose} listener. */
-        @Override public void close() {
+        @MainThread @Override public void close() {
             owner.checkOwner(); if (work == null) return;
             work = null;
             requested = false;
             scheduledInUpstream = false;
-            channels.remove(this);
+            if (channels.remove(this)) channelSnapshot = null;
             Runnable listener = closeListener;
             closeListener = null;
             Throwable first = null;

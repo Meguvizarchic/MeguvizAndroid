@@ -281,4 +281,52 @@ public class LifecycleContractTest {
         extra.close();
         scope.close();
     }
+
+    @Test public void trySetHelpersExtraDomainOwnerCheckAndBindingLeaseOwnerCloseListener() throws Exception {
+        ControlledRuntime runtime = new ControlledRuntime();
+        LifecycleScope scope = new LifecycleScope(runtime, runtime.errors::add);
+        assertTrue(scope.trySetAttached(true));
+        assertTrue(scope.trySetStarted(true));
+        assertTrue(scope.trySetVisible(true));
+        assertTrue(scope.isActive());
+
+        // Foreign OwnerDispatcher EpochDomain must be rejected.
+        ControlledRuntime foreignRuntime = new ControlledRuntime();
+        EpochDomain foreignDomain = new EpochDomain(foreignRuntime);
+        assertThrows(IllegalArgumentException.class, () -> scope.lease(LifecycleScope.ALL, foreignDomain));
+        foreignDomain.close();
+
+        // BindingLease.setOwnerCloseListener coexists with public onClose, propagates combined/fatal failures, and clears refs.
+        BindingLease lease = scope.lease(LifecycleScope.ALL);
+        java.util.List<String> order = new java.util.ArrayList<>();
+        lease.setOwnerCloseListener(() -> {
+            order.add("owner");
+            throw new IllegalStateException("owner cleanup");
+        });
+        assertThrows(IllegalStateException.class, () -> lease.setOwnerCloseListener(() -> { }));
+        lease.onClose(() -> {
+            order.add("public");
+            throw new OutOfMemoryError("fatal public");
+        });
+        OutOfMemoryError fatal = assertThrows(OutOfMemoryError.class, lease::close);
+        assertEquals("fatal public", fatal.getMessage());
+        assertEquals(1, fatal.getSuppressed().length);
+        assertEquals("owner cleanup", fatal.getSuppressed()[0].getMessage());
+        assertEquals(java.util.Arrays.asList("owner", "public"), order);
+        java.lang.reflect.Field ownerField = BindingLease.class.getDeclaredField("ownerCloseListener");
+        ownerField.setAccessible(true);
+        assertNull(ownerField.get(lease));
+
+        // After background requestClose() flips admissionClosed(), trySet* return false silently while set* still throw.
+        ControlledRuntime.background(scope::requestClose);
+        assertTrue(scope.admissionClosed());
+        assertFalse(scope.trySetAttached(false));
+        assertFalse(scope.trySetStarted(false));
+        assertFalse(scope.trySetVisible(false));
+        assertThrows(IllegalStateException.class, () -> scope.setAttached(false));
+        assertThrows(IllegalStateException.class, () -> scope.setStarted(false));
+        assertThrows(IllegalStateException.class, () -> scope.setVisible(false));
+        scope.close();
+        assertFalse(scope.trySetStarted(true));
+    }
 }
