@@ -15,7 +15,7 @@ MeguvizAndroid 为窗口和 View 提供明确的生命周期及资源作用域�
 
 在 Gradle 仓库配置中启用 `google()` 与 `mavenCentral()`（全系列仅使用 Maven Central，无 JitPack）。Android 工程需使用 `compileSdk 37` 或更新版本，`minSdk 27`，Java 字节码目标维持 Java 17。
 
-> **版本基线**：当前仓库版本为 **`1.2.3`**（Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0`，Kotlin 消费方需 `2.4+`；`android-runtime`、`android-resources-loader`、`android-lifecycle` 保持纯 Java 零直接 `kotlin-stdlib` 依赖，仅含 Kotlin 扩展的 `android-window` 显式声明 `kotlin-stdlib:2.5.0`，四模块均随 AAR 内置 R8 规则）。在 `1.2.3` 上线前，Maven Central 已发布基线为 **`1.2.0`**（由家族 BOM `io.github.jichuo1.meguviz:meguviz-bom:1.2.0` 对齐，Kotlin 消费方需 `2.3+`）；`1.2.3` 相对 `1.2.0` 的增量 API 明细见 [开发状态](docs/DEVELOPMENT_STATUS.md)。
+> **版本基线**：当前仓库版本为 **`1.2.3`**（Gradle `9.9.4`、AGP `9.5.3`、Kotlin `2.5.0`，Kotlin 消费方需 `2.4+`；`android-runtime`、`android-resources-loader`、`android-lifecycle` 保持纯 Java 零直接 `kotlin-stdlib` 依赖，仅含 Kotlin 扩展的 `android-window` 显式声明 `kotlin-stdlib:2.5.0`，四模块均随 AAR 内置 R8 规则）。在 `1.2.3` 上线前，Maven Central 已发布基线为 **`1.2.0`**（由家族 BOM `io.github.jichuo1.meguviz:meguviz-bom:1.2.0` 统一管理，Kotlin 消费方需 `2.3+`）；`1.2.3` 相对 `1.2.0` 的增量 API 明细见 [开发状态](docs/DEVELOPMENT_STATUS.md)。
 
 ```kotlin
 dependencies {
@@ -66,12 +66,12 @@ WindowSession session = LifecycleAdapters.openWindow(
 | **读取与应用 WindowInsets** | 遍历 `snapshot.types()` 自行汇总，或在 `observe` 里手写 `WeakReference<View>` 维护子容器基线 | `snapshot.combined(typeMask)` 与 `slot.applyMarginsToOwnedContainer(target, mask)` / `applyPaddingToOwnedContainer` | 直接按位汇总免中间对象；迟到注册自动回放末次快照；运行期动态切换 LTR/RTL 时自动翻转基线重基并在关闭时还原 |
 | **监听窗口与视图激活态** | 在多个回调中手工拼接 `started`/`visible`/`attached` 标志 | `session.lifecycle().observeActive(...)` 与 `viewScope.lifecycle().observeActive(...)` | `WindowSession` 与 `ViewScope` 先同步全部子视图、帧通道与邮箱状态，再派发外部 `observeActive`，避免观察者读到不一致的中间状态 |
 | **Kotlin dp 转像素与版本判断** | `(16 as Number).toPx(ctx)` 或裸读 `Build.VERSION.SDK_INT_FULL` | `16.toPx(ctx)` / `16f.toPx(res)` 与 `AndroidVersion.isAtLeastApi37()` / `isAtLeastFull(37, 2)` | 原始类型无装箱并校验有限值与正密度；API `< 36` 安全隔离，避免 `NoSuchFieldError` |
-| **API 37.2 内存预算回调** | 绑主线程 `Looper` 且把回调 `long` 参数当作当前用量 | 直接调用 2 参 `observeAuto`/`observeProcess`/`observePackage(context, cb)`，回调内读 `observer.snapshot()` | 回调入参为平台阈值 **`budgetBytes`** 而非用量；同域订阅共享单点平台监听并扇出，共享后台守护线程在最后一位订阅者关闭时安全退出，`close()` 支持任意线程调用 |
+| **API 37.2 内存预算回调** | 绑主线程 `Looper` 且把回调 `long` 参数当作当前用量 | 直接调用 2 参 `observeAuto`/`observeProcess`/`observePackage(context, cb)`，回调内读 `observer.snapshot()` | 回调入参为平台阈值 `budgetBytes` 而非当前用量；同域同 Looper 订阅共享单点平台监听并扇出，共享后台守护线程在最后一位订阅者关闭时安全退出，`close()` 支持任意线程调用 |
 | **主题变更与低内存缓存释放** | 直接调 `context.getTheme().applyStyle(...)`，或在列表 `rebind()` 的后台闭包中捕获可变成员字段 | 调 `resourceScope.applyStyle(id, force)` 触发主题失效；后台闭包仅捕获局部 `final BindingLease` 并检查接收状态；低内存时调 `resourceState.trimCache(n)` / `clearCache()` | 避免陈旧主题或重绑后旧租约错写；裁剪缓存不推进代次、不作废既有令牌 |
 
 ## 按需选择模块
 
-下表制品使用同一 `groupId`：`io.github.jichuo1.meguviz`。四个模块均随 AAR 携带 `consumer-rules.pro`，R8 全量混淆模式下开箱可用。
+下表制品使用同一 `groupId`：`io.github.jichuo1.meguviz`。四个模块均随 AAR 携带 `consumer-rules.pro`，启用 R8 全量混淆时无需额外补充规则。
 
 | 制品 | 用途 |
 | --- | --- |
@@ -82,7 +82,7 @@ WindowSession session = LifecycleAdapters.openWindow(
 
 ## 与家族库协作
 
-MeguvizAndroid 可完全独立运行，不依赖任何兄弟库。同一页面组合使用多个库时，职责边界自然分离：
+MeguvizAndroid 可独立运行，不依赖同家族其他库。同一页面组合使用多个库时，各自职责边界如下：
 - **窗口与生命周期**：由 MeguvizAndroid 的 `WindowSession` / `ViewScope` 统一托管宿主启停、配置刷新、Insets 与 `Window.Callback`。
 - **界面树、绘制与视效**：MeguvizUI 负责声明式原生界面树与属性调度；MeguvizDrawable 负责不可变绘制配方与 `FlightCache`；LumenCoacervationEngine 负责玻璃模糊、折射材质与弹性交互，均通过各自的可选桥接模块接入已有会话。
 - **内存治理与关闭顺序**：MeguvizAndroid 提供 API 37.2 `MemoryBudgetObserver` 按域单点扇出，MeguvizDrawable 的 `DrawableMemoryPolicies` 与 Lumen 各自独立响应 `ComponentCallbacks2` 压力信号；每个库仅释放自己持有的槽位与注册项，按任意顺序关闭或销毁页面都不会互相干扰。

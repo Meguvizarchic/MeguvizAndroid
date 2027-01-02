@@ -12,23 +12,23 @@
 2. **单引用双职责、无锁 `Lease.close()` 与 R8 保护**：
    - `Lease` 持有 `volatile AdapterRegistry<T> snapshot`（非 `null` 表示未关闭，`null` 表示已关闭），`snapshot()` 仅做一次 `volatile` 读即返回。
    - `Lease.close()` 不再获取全局 `synchronized (state)` 锁：通过 `AtomicReferenceFieldUpdater` 执行 `SNAPSHOT.compareAndSet(this, current, null)` 幂等线性化关闭，清空 `slot`/`state`/`permit` 强引用，随后在单许可路径执行释放语义 `ownedPermit.lazySet(null)`（免去热路径额外 StoreLoad 栅栏），或在分条路径递减 `SlotStripe` 与 `PermitStripe`。
-   - `android-runtime/consumer-rules.pro` 为 `RetiringRegistry$Lease.snapshot`、`PermitStripe.active` 与 `SlotStripe.leases` 提供 `-keepclassmembers,allowshrinking` 规则（允许未引用裁剪、不混淆字段名），保证 R8 全量混淆模式下 `Atomic*FieldUpdater` 反射查找开箱可用。
+   - `android-runtime/consumer-rules.pro` 为 `RetiringRegistry$Lease.snapshot`、`PermitStripe.active` 与 `SlotStripe.leases` 提供 `-keepclassmembers,allowshrinking` 规则（允许未引用裁剪、不混淆字段名），保证启用 R8 全量混淆时 `Atomic*FieldUpdater` 反射查找无需额外配置即可正常工作。
 3. **写路径先校验后分配（Round 2）**：
    - `replace(replacement, releaseReplacement)` 与 `close()` 仍仅在写路径短暂持 `synchronized (state)` 同步快照表与容量上限，不阻塞活跃读线程；Round 2 将参数空校验、关闭态/重复快照/容量检查全部移至分配 `new Slot<>(...)` 之前，拒收时零无效 `SlotStripe[16]` 分配。
 
 ## 二、JMM 正确性论证
 
-- **安全发布**：`RetiringRegistry.Lease` 构造器先写入普通字段 `this.slot`、`this.state`、`this.permit`，**最后**写入 `volatile this.snapshot = slot.snapshot`。任何线程读到非 `null` 的 `snapshot` 均与构造器建立 happens-before，同时 `AdapterRegistry` 构造后完全不可变。
+- **安全发布**：`RetiringRegistry.Lease` 构造器先写入普通字段 `this.slot`、`this.state`、`this.permit`，最后写入 `volatile this.snapshot = slot.snapshot`。任何线程读到非 `null` 的 `snapshot` 均与构造器建立 happens-before，同时 `AdapterRegistry` 构造后不可变。
 - **Dekker 无遗漏退役（单许可路径）**：
   - 读侧：`permit.compareAndSet(null, slot)`（全栅栏）后读 `volatile slot.retired`；
   - 写侧：`retireSlot` 先写 `volatile slot.retired = true`，随后 `slotDrained` 依次读每个 `permit.get()`。
   - 若读侧未看到 `retired == true`，则写侧的 `slotDrained` 必然看到该 `permit` 指向 `slot` 而不提前释放；`Lease.close()` 的 `ownedPermit.lazySet(null)` 保证所有对不可变快照的读取均先于许可释放对后续 `slotDrained` 可见。
 - **分条路径退役（`maxLeases > 16`）**：`SlotStripe.retire()` 通过 CAS 置位 `RETIRED_BIT`，之后任何 `tryAcquire()` 看到负值即失败并归还 `PermitStripe`；`slotDrained` 仅当所有 16 条 `stripe.leases == RETIRED_BIT`（零活跃租约且已退役）时返回 `true`。
-- **强引用断开**：`Lease.close()` 立即置空 `snapshot`/`slot`/`state`/`permit`；`Retirement.tryRelease()` 完成后 `forget()` 置空 `Slot.snapshot`/`release` 并从映射移除，由 `RetiringRegistryTest` 反射锁定。
+- **强引用断开**：`Lease.close()` 立即置空 `snapshot`/`slot`/`state`/`permit`；`Retirement.tryRelease()` 完成后 `forget()` 置空 `Slot.snapshot`/`release` 并从映射移除，由 `RetiringRegistryTest` 通过反射校验。
 
-## 三、Round 2 静默宿主基准测量（OpenJDK `25.0.5.1`）
+## 三、静默宿主 JVM 基准测量（OpenJDK `25.0.5.1`）
 
-采集环境：静默宿主 JVM（纯 HotSpot JVM `25.0.5.1`；`workers=4, ops=10,000/worker` 即 `40,000 ops/rep`, `warmup=2,000`, `repetitions=3, warmup_runs=1`；4 workers 命中 `maxLeases <= 16` 单许可快路径）：
+采集环境：静默宿主 JVM（纯 HotSpot JVM `25.0.5.1`，Round 2 基线采集；`workers=4, ops=10,000/worker` 即 `40,000 ops/rep`, `warmup=2,000`, `repetitions=3, warmup_runs=1`；4 workers 命中 `maxLeases <= 16` 单许可快路径）：
 
 | 模式 | 3 reps `ns/op` | 3 reps 总 `cpu_ns` | `rejected` | `checksum` | 说明 |
 | --- | --- | --- | --- | --- | --- |
@@ -58,4 +58,4 @@ pwsh -File scripts/run-gradle.ps1 verifyHost
 ## 五、适用范围与验证说明
 
 - 本文件仅陈述宿主 JVM 的描述性测量与并发语义校验，不设性能门槛，也不外推至 Android ART 或真机收益；跨线程关闭与外部资源生命周期边界仍由调用方保证。
-- 官方 `verifyHost` 门禁（Linux `./gradlew verifyHost` 或 Windows `scripts/run-gradle.ps1 verifyHost`）须在 JDK 25 或 JDK 27 环境下运行。
+- 宿主 `verifyHost` 门禁（Linux `./gradlew verifyHost` 或 Windows `scripts/run-gradle.ps1 verifyHost`）须在 JDK 25 或 JDK 27 环境下运行。
